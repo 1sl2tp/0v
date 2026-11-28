@@ -591,6 +591,37 @@ function mediaParentProof(){
        result.push({count:spec.length,profile:ready.dataset.mediaFrameProfile||'grid',ready:readyRect,initial,loadingDrift:drift(initial,loading),errorDrift:drift(initial,error),paintedDrift:drift(initial,painted),readyStates,sizeDelta});
       }return result}finally{holder.remove()}
      });assert.equal(mediaParentGeometry.length,6);for(const x of mediaParentGeometry){assert(x.initial.tiles.every(r=>r.width>0&&r.height>0)&&x.ready.tiles.every(r=>r.width>0&&r.height>0),JSON.stringify(x));assert(x.initial.inside<=1&&x.initial.overlap<=1&&x.ready.inside<=1&&x.ready.overlap<=1&&x.loadingDrift<=1&&x.errorDrift<=1&&x.paintedDrift<=1&&x.sizeDelta<=1&&x.readyStates.every(s=>s==='ready'),JSON.stringify(x));}console.log('MEDIA-PARENT-01 GEO '+(webkitTail?'WebKit':'Chromium')+' '+width,JSON.stringify(mediaParentGeometry));
+     // MEDIA-PARENT-01 B E0: real live projection, one image per message, not one message with 56 attachments.
+     // Use the existing intercepted RPC fixture; retain message rows, original assets and the history anchor.
+     if(width===390){
+      const before=await pg.evaluate(()=>({incoming:window.fixtureIncoming||[],assets:window.fixturePressureAssets||[]}));
+      const prefix='media-run-e0-',engine=webkitTail?'WebKit':'Chromium';
+      const setCount=async count=>{await pg.evaluate(({count,prefix,before})=>{
+       window.fixtureIncoming=[...before.incoming,...Array.from({length:count},(_,i)=>({id:prefix+i,conversation_id:'room',sender_account_id:'c',body:'',created_at:new Date(Date.UTC(2026,10,25,18,3,0)+i*1000).toISOString()}))];
+       window.fixturePressureAssets=[...before.assets,...Array.from({length:count},(_,i)=>({id:prefix+'asset-'+i,message_id:prefix+i,kind:'image',mime_type:'image/png',storage_key:['fixture/image.png','fixture/wide.png','fixture/square.png'][i%3],width_px:[32,64,48][i%3],height_px:[64,32,48][i%3],sort_index:0}))];
+       window.fixtureRealtime({eventType:'INSERT'});
+      },{count,prefix,before});await pg.waitForFunction(({count,prefix})=>{const rows=[...document.querySelectorAll('#messages > [data-live-message-id]')].filter(x=>x.dataset.liveMessageId.startsWith(prefix));return rows.length===count&&rows.every(x=>x.querySelectorAll('[data-live-image-group="1"]').length===1)}, {count,prefix},{timeout:30000});await frames()};
+      const measure=async count=>pg.evaluate(({count,prefix})=>{
+       const thread=document.querySelector('#messages'),G=window.__fixtureGeoParent,rows=[...thread.children].filter(x=>x.dataset.liveMessageId?.startsWith(prefix));
+       const rects=rows.map(x=>G.rect(x)),groups=rows.map(x=>x.querySelector('[data-live-image-group="1"]')),tiles=groups.map(x=>x?.querySelector('.media-tile'));
+       const gaps=rects.slice(1).map((r,i)=>r.top-rects[i].bottom),mediaGaps=groups.slice(1).map((x,i)=>G.rect(x).top-G.rect(groups[i]).bottom);
+       return {count,ids:rows.map(x=>x.dataset.liveMessageId),direct:rows.every(x=>x.parentElement===thread),actions:rows.every(x=>x.dataset.messageActions==='true'),rhythm:rows.map(x=>x.dataset.messageRhythm),gaps,mediaGaps,overlap:Math.max(0,...gaps.map(x=>-x)),tiles:tiles.length,containment:Math.max(0,...tiles.map((t,i)=>t?G.inside(groups[i],t):Infinity)),anchor:window.__fixtureScrollState().saved.reading}
+      },{count,prefix});
+      try{
+       await pg.locator('#messages').evaluate(m=>{m.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true}));m.scrollTop=0});
+       await pg.waitForFunction(()=>window.__fixtureScrollState().intent==='READING_HISTORY'&&document.querySelector('#messages').scrollTop<=1);
+       const anchor=await pg.evaluate(()=>window.__fixtureScrollState().saved.reading);assert(anchor?.id);
+       for(const count of [1,2,3,4,5,6,7,8,9,56]){
+        await setCount(count);const report=await measure(count);
+        assert.deepEqual(report.ids,Array.from({length:count},(_,i)=>prefix+i));assert(report.direct&&report.actions&&report.tiles===count&&report.overlap<=1&&report.containment<=1,JSON.stringify(report));
+        assert(report.anchor?.id===anchor.id&&Math.abs(report.anchor.offset-anchor.offset)<=1,JSON.stringify({anchor,report}));
+        console.log('MEDIA-PARENT-01 B E0 '+engine+' '+width+' '+count,JSON.stringify(report));
+       }
+      }finally{
+       await pg.evaluate(({before})=>{window.fixtureIncoming=before.incoming;window.fixturePressureAssets=before.assets;window.fixtureRealtime({eventType:'UPDATE'})},{before});
+       await pg.waitForFunction(prefix=>![...document.querySelectorAll('#messages > [data-live-message-id]')].some(x=>x.dataset.liveMessageId.startsWith(prefix)),prefix,{timeout:30000});
+      }
+     }
      await back();matrix.push({width,lateARejected:true,draftIsolated:true,reloadRoom:true,resumeRoute:true,noAutoFocus:true});
    }
    assert.equal(stateProof.length,32);assert.equal(new Set(stateProof.map(x=>x.width+':'+x.caseId)).size,32);console.log('MOBILE-STATE-01 MATRIX PASS 32/32 '+(webkitTail?'WebKit':'Chromium'),JSON.stringify(stateProof));
