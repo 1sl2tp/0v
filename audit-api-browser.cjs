@@ -604,8 +604,9 @@ function mediaParentProof(){
       const measure=async count=>pg.evaluate(({count,prefix})=>{
        const thread=document.querySelector('#messages'),G=window.__fixtureGeoParent,rows=[...thread.children].filter(x=>x.dataset.liveMessageId?.startsWith(prefix));
        const rects=rows.map(x=>G.rect(x)),groups=rows.map(x=>x.querySelector('[data-live-image-group="1"]')),tiles=groups.map(x=>x?.querySelector('.media-tile'));
-       const gaps=rects.slice(1).map((r,i)=>r.top-rects[i].bottom),mediaGaps=groups.slice(1).map((x,i)=>G.rect(x).top-G.rect(groups[i]).bottom);
-       return {count,ids:rows.map(x=>x.dataset.liveMessageId),direct:rows.every(x=>x.parentElement===thread),actions:rows.every(x=>x.dataset.messageActions==='true'),rhythm:rows.map(x=>x.dataset.messageRhythm),gaps,mediaGaps,overlap:Math.max(0,...gaps.map(x=>-x)),tiles:tiles.length,containment:Math.max(0,...tiles.map((t,i)=>t?G.inside(groups[i],t):Infinity)),anchor:window.__fixtureScrollState().saved.reading}
+       const groupRects=groups.map(x=>G.rect(x)),gaps=rects.slice(1).map((r,i)=>r.top-rects[i].bottom),mediaGaps=groupRects.slice(1).map((r,i)=>r.top-groupRects[i].bottom),leading=groupRects.map((r,i)=>r.top-rects[i].top),trailing=groupRects.map((r,i)=>rects[i].bottom-r.bottom),expectedGap=6; // existing MOBILE-CONTENT-01 parent contract at 390px
+       const gapDrift=Math.max(0,...gaps.map(g=>Math.abs(g-expectedGap))),mediaGapDrift=Math.max(0,...mediaGaps.map((g,i)=>Math.abs(g-gaps[i]-trailing[i]-leading[i+1])));
+       return {count,ids:rows.map(x=>x.dataset.liveMessageId),direct:rows.every(x=>x.parentElement===thread),actions:rows.every(x=>x.dataset.messageActions==='true'),rhythm:rows.map(x=>x.dataset.messageRhythm),expectedGap,gaps,mediaGaps,leading,trailing,gapDrift,mediaGapDrift,overlap:Math.max(0,...gaps.map(x=>-x)),tiles:tiles.length,containment:Math.max(0,...tiles.map((t,i)=>t?G.inside(groups[i],t):Infinity)),anchor:window.__fixtureScrollState().saved.reading}
       },{count,prefix});
       try{
        await pg.locator('#messages').evaluate(m=>{m.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true}));m.scrollTop=0});
@@ -615,7 +616,10 @@ function mediaParentProof(){
         await setCount(count);const report=await measure(count);
         assert.deepEqual(report.ids,Array.from({length:count},(_,i)=>prefix+i));assert(report.direct&&report.actions&&report.tiles===count&&report.overlap<=1&&report.containment<=1,JSON.stringify(report));
         assert(report.anchor?.id===anchor.id&&Math.abs(report.anchor.offset-anchor.offset)<=1,JSON.stringify({anchor,report}));
-        console.log('MEDIA-PARENT-01 B E0 '+engine+' '+width+' '+count,JSON.stringify(report));
+        console.log('MEDIA-PARENT-01 B E1 '+engine+' '+width+' '+count,JSON.stringify(report));
+        assert(report.rhythm.slice(1).every(x=>x==='run'),JSON.stringify(report));
+        assert(report.gaps.every(Number.isFinite)&&report.gapDrift<=1,JSON.stringify(report));
+        assert(report.mediaGaps.every(Number.isFinite)&&report.mediaGapDrift<=1&&report.leading.every(x=>x>=-1)&&report.trailing.every(x=>x>=-1),JSON.stringify(report));
        }
       }finally{
        await pg.evaluate(({before})=>{window.fixtureIncoming=before.incoming;window.fixturePressureAssets=before.assets;window.fixtureRealtime({eventType:'UPDATE'})},{before});
