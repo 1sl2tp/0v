@@ -708,6 +708,49 @@ function mediaParentProof(){
         assert(proof.metrics.slice(1).every((m,i)=>m.rhythm==='run'&&Math.abs(m.top-proof.metrics[i].bottom-6)<=1),JSON.stringify(proof));
         assert(proof.summaries.every(x=>x.maxPackedWidth<=proof.available+1&&x.plan.flat().join('|')===proof.metrics.slice(0,x.count).map(m=>m.id).join('|')),JSON.stringify(proof));
         assert(proof.anchor?.id===anchor.id&&Math.abs(proof.anchor.offset-anchor.offset)<=1,JSON.stringify({anchor,proof}));
+        // C1 E3a: render the E2 candidate on the actual direct message nodes, test-only.
+        // Do not reparent nodes, publish styles, or install another scroll writer.
+        const rendered=await pg.evaluate(({projected,metrics,party,anchor})=>{
+         const thread=document.querySelector('#messages'),nodes=[...thread.children],byId=new Map(nodes.filter(n=>n.dataset.liveMessageId).map(n=>[n.dataset.liveMessageId,n]));
+         const anchorNode=byId.get(anchor.id),anchorY=anchorNode?.getBoundingClientRect().top;
+         const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+         const out=[],gap=6;
+         for(const plan of projected){
+          const saved=new Map(),set=(n,k,v)=>{if(!saved.has(n))saved.set(n,n.getAttribute('style'));n.style.setProperty(k,v,'important')};
+          const restore=()=>{for(const [n,s] of saved)s===null?n.removeAttribute('style'):n.setAttribute('style',s)};
+          const rows=metrics.slice(0,plan.count).map(m=>byId.get(m.id));
+          const before=rows.map(rect),scrollBefore=thread.scrollTop;
+          try{
+           for(const lane of plan.lanes.filter(l=>l.ids.length===2)){
+            const pair=lane.ids.map(id=>byId.get(id));
+            for(let i=0;i<2;i++){
+             const n=pair[i],g=n.querySelector('[data-live-image-group="1"]'),w=lane.widths[i];
+             set(n,'box-sizing','border-box');set(n,'width',w+'px');set(n,'max-width',w+'px');set(n,'min-width','0px');
+             set(n,'align-self',party==='A'?'flex-start':'flex-end');
+             set(n,'margin-left',party==='A'&&i===1?(lane.widths[0]+gap)+'px':'0px');
+             set(n,'margin-right',party==='B'&&i===0?(lane.widths[1]+gap)+'px':'0px');
+             set(g,'width',w+'px');set(g,'max-width',w+'px');
+            }
+            const height=Math.max(...pair.map(n=>rect(n).height));
+            for(const n of pair)set(n,'min-height',height+'px');
+            const margin=parseFloat(getComputedStyle(pair[1]).marginTop)||0;
+            set(pair[1],'margin-top',(margin+rect(pair[0]).top-rect(pair[1]).top)+'px');
+           }
+           const resultRows=rows.map(n=>({id:n.dataset.liveMessageId,direct:n.parentElement===thread,action:n.dataset.messageActions==='true',row:rect(n),media:rect(n.querySelector('[data-live-image-group="1"]')),tile:rect(n.querySelector('.media-tile'))}));
+           const lanes=plan.lanes.map(l=>{const members=l.ids.map(id=>resultRows.find(n=>n.id===id));return {ids:l.ids,top:Math.min(...members.map(n=>n.row.top)),bottom:Math.max(...members.map(n=>n.row.bottom)),members}});
+           const t=thread.getBoundingClientRect(),cs=getComputedStyle(thread),left=t.left+thread.clientLeft+parseFloat(cs.paddingLeft),right=left+thread.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);
+           const pairErrors=lanes.filter(l=>l.members.length===2).flatMap(l=>{const [a,b]=l.members;return [Math.abs(a.row.top-b.row.top),Math.abs(a.row.bottom-b.row.bottom),Math.abs(b.media.left-a.media.right-gap),...l.members.map(n=>Math.max(0,plan.floor-n.media.width,left-n.media.left,n.media.right-right)),...l.members.map(n=>Math.abs(n.tile.width-n.tile.height*metrics.find(m=>m.id===n.id).ratio))]});
+           const laneErrors=lanes.slice(1).map((l,i)=>Math.abs(l.top-lanes[i].bottom-gap));
+           const height=lanes.at(-1).bottom-lanes[0].top,physicalBottom=lanes.at(-1).bottom,latestBottom=resultRows.at(-1).row.bottom;
+           out.push({count:plan.count,pairs:plan.pairs,baseline:before.at(-1).bottom-before[0].top,actual:height,projected:plan.ratioHeight,ids:resultRows.map(n=>n.id),owners:resultRows.every(n=>n.direct&&n.action)&&nodes.every((n,i)=>thread.children[i]===n),maxPairError:Math.max(0,...pairErrors),maxLaneGapError:Math.max(0,...laneErrors),latestId:resultRows.at(-1).id,physicalLatestGap:Math.abs(physicalBottom-latestBottom),anchorDrift:anchorNode?Math.abs(anchorNode.getBoundingClientRect().top-anchorY):null,scrollDrift:Math.abs(thread.scrollTop-scrollBefore)});
+          }finally{restore()}
+         }
+         return {cases:out,restored:nodes.every((n,i)=>thread.children[i]===n),restoredAnchorDrift:anchorNode?Math.abs(anchorNode.getBoundingClientRect().top-anchorY):null};
+        },{projected,metrics:ratioMetrics,party,anchor});
+        console.log('MEDIA-PARENT-01 C1 E3a DOM '+engine+' '+width+' '+party,JSON.stringify(rendered));
+        assert(rendered.restored&&rendered.restoredAnchorDrift!==null&&rendered.restoredAnchorDrift<=1,JSON.stringify(rendered));
+        for(const c of rendered.cases){assert.deepEqual(c.ids,proof.metrics.slice(0,c.count).map(m=>m.id));assert(c.owners&&c.actual<=c.baseline+1&&c.maxPairError<=1&&c.maxLaneGapError<=1&&c.physicalLatestGap<=1&&c.anchorDrift!==null&&c.anchorDrift<=1&&c.scrollDrift<=1,JSON.stringify(c))}
+
        }
       }finally{
        await pg.evaluate(prior=>{window.fixtureIncoming=prior.incoming;window.fixturePressureAssets=prior.assets;window.fixtureRealtime({eventType:'UPDATE'})},prior);
