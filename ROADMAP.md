@@ -1,5 +1,7 @@
 # Tiến trình hoàn thiện CHAT CRM 0v
 
+**DEV-SPEED-01 (#330):** Stage A — ứng viên tách CI song song, cache thử nghiệm, đo cold/warm và retry từng engine; E2 pending. Stage B — sau #329, kiểm tra đủ workflow theo phạm vi file và exact head/base trước merge tự động; duy nhất verified-release, xác minh HTTP, không nới gate. Stage C — so sánh thời gian/chi phí runner, không tuyên bố tăng tốc khi chưa đo. Runtime/version/KB4 không đổi.
+
 **Mốc gốc:** v13.163 — 335ee17249d061ebec9aa6656204572c1e70aecb; index blob 71461d93541241b9fa8b3aa365056582ee3c4c18. Ngày 26/11/2026 (VN).
 **Mục tiêu:** hoàn thiện theo hệ thống cha–con; không tạo API mới nếu owner hiện có giải quyết được.
 **Bước đang chạy:** P03-LIVE — 0v trở thành CHAT CRM thật (user xác nhận không quay lại CHAT cũ); P01 tiếp tục theo nhu cầu UI nhưng không chặn chức năng live.
