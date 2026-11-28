@@ -101,16 +101,17 @@ async function cacheFirstPriorityProof(){
 // MEDIA-PARENT-01: test the existing owner, not a duplicate implementation.
 // MEDIA-PARENT-01 C1 E1: counterfactual only; runtime MediaController remains sole owner.
 function mediaC1RatioPlan(metrics,available,reference,gap=6){
- const round=x=>Math.round(x*100)/100,cap=Math.min(available,reference.width),floor=Math.max(0,(cap-gap)/2);
+ const round=x=>Math.round(x*100)/100,cap=Math.min(available,reference.width),floor=(cap-gap)/2;
+ // Full-width live rows are alignment rails, not media padding. Never deduct their empty width from image budget.
  const lanes=[];
  for(let i=0;i<metrics.length;){
   const a=metrics[i],b=metrics[i+1],single={ids:[a.id],mode:'single',width:a.rowWidth,height:a.rowHeight};
   if(!b||b.rhythm!=='run'||a.party!==b.party||![a.ratio,b.ratio].every(x=>Number.isFinite(x)&&x>0)){lanes.push(single);i++;continue}
-  const extraA=Math.max(0,a.rowWidth-a.mediaWidth),extraB=Math.max(0,b.rowWidth-b.mediaWidth),verticalA=Math.max(0,a.rowHeight-a.mediaHeight),verticalB=Math.max(0,b.rowHeight-b.mediaHeight),span=cap-gap-extraA-extraB;
+  const span=cap-gap,verticalA=Math.max(0,a.rowHeight-a.mediaHeight),verticalB=Math.max(0,b.rowHeight-b.mediaHeight);
   if(span<=0){lanes.push(single);i++;continue}
   const h=Math.min(span/(a.ratio+b.ratio),a.mediaWidth/a.ratio,b.mediaWidth/b.ratio),equalHeight=[h*a.ratio,h*b.ratio],equalWidth=[Math.min(span/2,a.mediaWidth),Math.min(span/2,b.mediaWidth)];
-  const minimum=Math.max(0,floor-Math.max(extraA,extraB)-1);
-  const candidates=[['equal-height',equalHeight],['equal-width',equalWidth]].map(([mode,widths])=>{const heights=[widths[0]/a.ratio,widths[1]/b.ratio];return {ids:[a.id,b.id],mode,widths:widths.map(round),heights:heights.map(round),width:round(widths[0]+widths[1]+gap+extraA+extraB),height:round(Math.max(heights[0]+verticalA,heights[1]+verticalB)),minWidth:round(Math.min(...widths))}}).filter(x=>x.minWidth>=minimum-.01&&x.width<=available+.01&&x.height<a.rowHeight+b.rowHeight+gap-.01).sort((a,b)=>a.height-b.height);
+  // Require each thumbnail to meet the independent two-column width, without subtracting alignment whitespace.
+  const candidates=[['equal-height',equalHeight],['equal-width',equalWidth]].map(([mode,widths])=>{const heights=[widths[0]/a.ratio,widths[1]/b.ratio];return {ids:[a.id,b.id],mode,widths:widths.map(round),heights:heights.map(round),width:round(widths[0]+widths[1]+gap),height:round(Math.max(heights[0]+verticalA,heights[1]+verticalB)),minWidth:round(Math.min(...widths))}}).filter(x=>x.minWidth>=floor-.01&&x.width<=available+.01&&x.height<a.rowHeight+b.rowHeight+gap-.01).sort((a,b)=>a.height-b.height);
   if(candidates.length){lanes.push(candidates[0]);i+=2}else{lanes.push(single);i++}
  }
  return {floor:round(floor),cap:round(cap),lanes,height:round(lanes.reduce((s,x)=>s+x.height,0)+gap*Math.max(0,lanes.length-1)),pairs:lanes.filter(x=>x.ids.length===2).length};
@@ -700,8 +701,8 @@ function mediaParentProof(){
         const ratios=await pg.evaluate(()=>[...[{width:32,height:64},{width:64,height:32},{width:48,height:48}].map(a=>window.__fixtureMediaParent.fixedRatios([a])[0])]);
         const ratioMetrics=proof.metrics.map((m,i)=>({...m,ratio:ratios[i%3]}));
         const projected=proof.summaries.map(s=>{const p=mediaC1RatioPlan(ratioMetrics.slice(0,s.count),proof.available,reference);return {count:s.count,baseline:s.baselineHeight,noShrink:s.candidateHeight,ratioHeight:p.height,pairs:p.pairs,floor:p.floor,cap:p.cap,lanes:p.lanes}});
-        for(const p of projected){assert.deepEqual(p.lanes.flatMap(l=>l.ids),proof.metrics.slice(0,p.count).map(m=>m.id));assert(p.ratioHeight<=p.baseline+1&&p.lanes.every(l=>l.width<=proof.available+1),JSON.stringify(p));for(const l of p.lanes.filter(l=>l.ids.length===2)){for(let i=0;i<2;i++){const source=ratioMetrics.find(m=>m.id===l.ids[i]);assert(Math.abs(l.widths[i]-l.heights[i]*source.ratio)<=.03&&l.widths[i]<=source.mediaWidth+.01,JSON.stringify(l))}}}
-        console.log('MEDIA-PARENT-01 C1 E1 PLAN '+engine+' '+width+' '+party,JSON.stringify({reference,available:proof.available,projected}));
+        for(const p of projected){assert.deepEqual(p.lanes.flatMap(l=>l.ids),proof.metrics.slice(0,p.count).map(m=>m.id));assert(p.ratioHeight<=p.baseline+1&&p.lanes.every(l=>l.width<=proof.available+1),JSON.stringify(p));for(const l of p.lanes.filter(l=>l.ids.length===2)){for(let i=0;i<2;i++){const source=ratioMetrics.find(m=>m.id===l.ids[i]);assert(Math.abs(l.widths[i]-l.heights[i]*source.ratio)<=.03&&l.widths[i]<=source.mediaWidth+.01&&l.widths[i]>=p.floor-.01,JSON.stringify(l))}}}
+        console.log('MEDIA-PARENT-01 C1 E2 PLAN '+engine+' '+width+' '+party,JSON.stringify({reference,available:proof.available,projected}));
 
         assert(proof.available>0&&proof.metrics.length===56&&proof.metrics.every((m,i)=>m.id===prefix+party+'-'+i&&m.party===party&&m.direct&&m.action&&m.leftSlack>=-1&&m.rightSlack>=-1&&m.innerSlack>=-1&&m.rowWidth>0&&m.tileWidth>0),JSON.stringify(proof));
         assert(proof.metrics.slice(1).every((m,i)=>m.rhythm==='run'&&Math.abs(m.top-proof.metrics[i].bottom-6)<=1),JSON.stringify(proof));
