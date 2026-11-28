@@ -40,7 +40,24 @@ async function cacheFirstPriorityProof(){
  const a=html.indexOf('const LiveChatSnapshotPolicy='),b=html.indexOf('const ThreadDeltaPolicy=',a),policy=new Function(html.slice(a,b)+';return LiveChatSnapshotPolicy;')();assert(policy.needsRefresh(null,10));assert(!policy.needsRefresh({msgs:[{date:20},{date:10}]},20));assert(policy.needsRefresh({msgs:[{date:20}]},21));
  console.log('CACHE-FIRST-01 PRIORITY PASS',JSON.stringify({io,decode,sharedPromotion:true,stalePolicy:true}));
 }
+// MEDIA-PARENT-01: test the existing owner, not a duplicate implementation.
+function mediaParentProof(){
+ const html=require('node:fs').readFileSync('index.html','utf8'),a=html.indexOf('const MediaController={'),b=html.indexOf('const PopupController={',a);
+ assert(a>=0&&b>a);const M=new Function(html.slice(a,b)+';return MediaController')();
+ const list=Array.from({length:56},(_,i)=>({id:i,width:i%2?600:300,height:i%2?300:600}));
+ const groups=M.groupParts(list);assert.equal(groups.length,14);assert(groups.every(g=>g.images.length===4));assert.deepEqual(groups.flatMap(g=>g.images),list);
+ const receipt={verified:true},bill={id:'bill'},file={id:'file'},items=[...list.slice(0,5),bill,...list.slice(5,8),file,...list.slice(8,10)];
+ const mixed=M.groupParts(items,x=>({image:x!==file,receipt:x===bill?receipt:null}));assert.deepEqual(mixed.map(g=>g.images?.length||g.asset.id),[4,1,'bill',3,'file',2]);assert.equal(mixed[2].receipt,receipt);
+ assert.deepEqual(M.fixedRatios([{width:300,height:600},{width:600,height:300},{width:300,height:300},{}]),[.5,2,1,1]);
+ assert.deepEqual(M.fixedRatios([{width:1,height:100}]),[.5]);assert.deepEqual(M.fixedRatios([{width:100,height:1}]),[3]);assert.deepEqual(M.fixedRatios([{}]),[4/3]);
+ assert.equal(M.singleDisplayProfile(list[0]).kind,'portrait');assert.equal(M.singleDisplayProfile(list[1]).kind,'landscape');assert.equal(M.singleDisplayProfile({width:300,height:300}).kind,'balanced');
+ const stub=()=>({style:{values:{},setProperty(k,v){this.values[k]=v}},dataset:{},classList:{toggle(){}},append(){}}),Button={create:stub},make=stub;
+ const D=new Function('Button','make',html.slice(a,b)+';return MediaController')(Button,make);
+ D.image=()=>stub();const ratio=2,tile=D.tile(list[1],ratio),fixed=D.fixedGallery([list[1]],()=>{});assert.equal(tile.style.values['--ratio'],fixed.tiles[0].style.values['--ratio']);assert.equal(tile.style.values['--ratio'],'2');
+ console.log('MEDIA-PARENT-01 CONTRACT PASS',JSON.stringify({images:56,groups:14,mixedBoundaries:true,ratioParity:true,orientation:'EXIF browser; semantic document/handwriting pending'}));
+}
 (async()=>{
+ mediaParentProof();
  await cacheFirstPriorityProof();
  const browser=await (webkitTail?webkit:chromium).launch({headless:true});
  try{
