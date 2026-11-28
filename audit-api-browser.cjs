@@ -621,6 +621,33 @@ function mediaParentProof(){
         assert(report.gaps.every(Number.isFinite)&&report.gapDrift<=1,JSON.stringify(report));
         assert(report.mediaGaps.every(Number.isFinite)&&report.mediaGapDrift<=1&&report.leading.every(x=>x>=-1)&&report.trailing.every(x=>x>=-1),JSON.stringify(report));
        }
+       // E2: project a mixed sequence through the same live RPC, retaining the original message boundaries.
+       const mixedPrefix=prefix+'mixed-';
+       await pg.evaluate(({before,mixedPrefix})=>{
+        const specs=[['c','',0],['c','',1],['a','',2],['a','Text boundary',3],['a','',4],['a','',5],['a','',6],['a','',7],['a','',720],['a','',86400]];
+        const ids=specs.map((_,i)=>mixedPrefix+i),time=Date.UTC(2026,10,25,18,3,0);
+        window.fixtureIncoming=[...before.incoming,...specs.map(([sender,body,seconds],i)=>({id:ids[i],conversation_id:'room',sender_account_id:sender,body,created_at:new Date(time+seconds*1000).toISOString()}))];
+        const image=(i,w,h,key)=>({id:ids[i]+'-asset',message_id:ids[i],kind:'image',mime_type:'image/png',storage_key:key,width_px:w,height_px:h,sort_index:0});
+        const bill=image(5,64,32,'fixture/wide.png');bill.bill_receipt={asset_id:bill.id,message_id:ids[5],status:'review',amount_vnd:'100000',date_vn:'26/11/2026',time_vn:'01:03',receiving_account:'2901181999999',receiving_name:'FIXTURE',transfer_content:'Fixture only'};
+        window.fixturePressureAssets=[...before.assets,image(0,32,64,'fixture/image.png'),image(1,64,32,'fixture/wide.png'),image(2,48,48,'fixture/square.png'),image(4,32,64,'fixture/image.png'),bill,{id:ids[6]+'-asset',message_id:ids[6],kind:'file',mime_type:'text/csv',file_name:'report.csv',storage_key:'fixture/report.csv'},image(7,64,32,'fixture/wide.png'),image(8,48,48,'fixture/square.png'),image(9,32,64,'fixture/image.png')];
+        window.fixtureRealtime({eventType:'UPDATE'});
+       },{before,mixedPrefix});
+       await pg.waitForFunction(p=>{const rows=[...document.querySelectorAll('#messages > [data-live-message-id]')].filter(x=>x.dataset.liveMessageId.startsWith(p));return rows.length===10&&rows[5].querySelector('[data-live-bill-pair]')&&rows[6].querySelector('[data-live-media-key]')&&[0,1,2,4,7,8,9].every(i=>rows[i].querySelector('[data-live-single-profile]'))},mixedPrefix,{timeout:30000});await frames();
+       const mixed=await pg.evaluate(p=>{const t=document.querySelector('#messages'),G=window.__fixtureGeoParent,rows=[...t.children].filter(x=>x.dataset.liveMessageId?.startsWith(p));return {ids:rows.map(x=>x.dataset.liveMessageId),party:rows.map(x=>x.dataset.contentParty),rhythm:rows.map(x=>x.dataset.messageRhythm),profile:rows.map(x=>x.querySelector('[data-live-single-profile]')?.dataset.liveSingleProfile||null),kind:rows.map(x=>x.dataset.contentKind),bill:rows.map(x=>!!x.querySelector('[data-live-bill-pair]')),file:rows[6].querySelector('[data-live-media-key]')?.textContent,actions:rows.every(x=>x.parentElement===t&&x.dataset.messageActions==='true'),overlap:Math.max(0,...rows.slice(1).map((x,i)=>G.rect(rows[i]).bottom-G.rect(x).top)),anchor:window.__fixtureScrollState().saved.reading}},mixedPrefix);
+       console.log('MEDIA-PARENT-01 B E2 '+engine+' '+width,JSON.stringify(mixed));
+       assert.deepEqual(mixed.ids,Array.from({length:10},(_,i)=>mixedPrefix+i));assert.deepEqual(mixed.party,['A','A','B','B','B','B','B','B','B','B']);assert.deepEqual(mixed.rhythm.slice(1),['run','turn','run','run','run','run','run','break','break']);assert.deepEqual(mixed.profile,['portrait','landscape','balanced',null,'portrait',null,null,'landscape','balanced','portrait']);assert.equal(mixed.kind[3],'text');assert.deepEqual(mixed.bill,[false,false,false,false,false,true,false,false,false,false]);assert(mixed.file?.includes('report.csv')&&mixed.actions&&mixed.overlap<=1&&mixed.anchor?.id===anchor.id&&Math.abs(mixed.anchor.offset-anchor.offset)<=1,JSON.stringify({mixed,anchor}));
+       // EXIF orientation via actual MediaController decode; no original-byte mutation.
+       const exif=await pg.evaluate(async()=>{
+        const M=window.__fixtureMediaParent,c=document.createElement('canvas');c.width=80;c.height=40;const g=c.getContext('2d');for(const [i,color] of ['#ff0000','#00ff00','#0000ff','#ffff00'].entries()){g.fillStyle=color;g.fillRect(i%2*40,Math.floor(i/2)*20,40,20)}
+        const jpeg=new Uint8Array(await (await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.95))).arrayBuffer()),out=[];
+        for(const orientation of [1,3,6,8]){
+         const app1=Uint8Array.from([255,225,0,34,69,120,105,102,0,0,73,73,42,0,8,0,0,0,1,0,18,1,3,0,1,0,0,0,orientation,0,0,0,0,0,0,0]);
+         const source=new Blob([jpeg.slice(0,2),app1,jpeg.slice(2)],{type:'image/jpeg'}),p=await M.prepareLiveImage(source,'image/jpeg',false);
+         try{const before=new Uint8Array(await source.arrayBuffer()),after=new Uint8Array(await p.blob.arrayBuffer()),same=before.length===after.length&&before.every((v,i)=>v===after[i]);const sample=document.createElement('canvas');sample.width=p.width;sample.height=p.height;const x=sample.getContext('2d');x.drawImage(p.decoded,0,0);const [r,g,b]=x.getImageData(5,5,1,1).data;const corner=r>170&&g>170&&b<90?'yellow':r>170&&g<90&&b<90?'red':g>170&&r<90&&b<90?'green':b>170&&r<90&&g<90?'blue':'other';out.push({orientation,width:p.width,height:p.height,corner,same,hint:p.hint,rotated:!!p.rotated})}finally{if(p.displayUrl)URL.revokeObjectURL(p.displayUrl)}
+        }return out;
+       });
+       console.log('MEDIA-PARENT-01 EXIF '+engine+' '+width,JSON.stringify(exif));
+       assert.deepEqual(exif.map(x=>[x.orientation,x.width,x.height,x.corner]),[[1,80,40,'red'],[3,80,40,'yellow'],[6,40,80,'blue'],[8,40,80,'green']]);assert(exif.every(x=>x.same&&x.hint===null&&!x.rotated),JSON.stringify(exif));
       }finally{
        await pg.evaluate(({before})=>{window.fixtureIncoming=before.incoming;window.fixturePressureAssets=before.assets;window.fixtureRealtime({eventType:'UPDATE'})},{before});
        await pg.waitForFunction(prefix=>![...document.querySelectorAll('#messages > [data-live-message-id]')].some(x=>x.dataset.liveMessageId.startsWith(prefix)),prefix,{timeout:30000});
