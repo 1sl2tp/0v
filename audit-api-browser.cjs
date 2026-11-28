@@ -556,7 +556,7 @@ async function cacheFirstPriorityProof(){
       await input.fill('Đo chữ và icon');await input.evaluate(e=>e.blur());await pg.waitForFunction(()=>document.querySelector('#app').dataset.keyboard==='false');await frames();
       await group.locator('.media-tile').first().scrollIntoViewIfNeeded();await frames();
       const closed=await collectMobileGeometry(pg,geoEngine,width,'e0b-closed');assert(closed.deep.draft&&closed.deep.media.some(g=>g.tiles.length===3),JSON.stringify({width,state:'closed',media:closed.deep.media.map(g=>g.tiles.length)}));geoStates.push(closed.state);
-      await input.tap();await pg.setViewportSize({width,height:360});await pg.waitForFunction(()=>document.querySelector('#app').dataset.keyboard==='true',{},{timeout:5000});await frames();
+      await input.click();await pg.setViewportSize({width,height:360});await pg.waitForFunction(()=>document.querySelector('#app').dataset.keyboard==='true',{},{timeout:5000});await frames();
       const opened=await collectMobileGeometry(pg,geoEngine,width,'e0b-open-single');assert(opened.keyboard==='true'&&opened.deep.draft?.focused);geoStates.push(opened.state);
       await input.fill('Dòng thứ nhất\nDòng thứ hai\nDòng thứ ba');await pg.waitForFunction(()=>document.querySelector('#composer').dataset.mode==='expanded');await frames();
       const expanded=await collectMobileGeometry(pg,geoEngine,width,'e0b-open-expanded');assert(expanded.keyboard==='true'&&expanded.composerMode==='expanded'&&expanded.deep.draft?.explicitLines===3);geoStates.push(expanded.state);
