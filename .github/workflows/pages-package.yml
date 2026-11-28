@@ -20,22 +20,24 @@ jobs:
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      PACKAGE_DIR: /tmp/0v-pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Verify committed public bytes and build lightweight package
-        run: node tools/pages-package.cjs "${RUNNER_TEMP}/0v-pages"
+        run: node tools/pages-package.cjs "$PACKAGE_DIR"
       - name: Measure compressed package
         run: |
-          tar -czf "${RUNNER_TEMP}/0v-pages-measure.tar.gz" -C "${RUNNER_TEMP}/0v-pages" .
+          tar -czf "${RUNNER_TEMP}/0v-pages-measure.tar.gz" -C "$PACKAGE_DIR" .
           wc -c "${RUNNER_TEMP}/0v-pages-measure.tar.gz"
       - name: Upload lightweight Pages artifact
         if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ${{ runner.temp }}/0v-pages
+          path: ${{ env.PACKAGE_DIR }}
   deploy:
     if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
     needs: package
