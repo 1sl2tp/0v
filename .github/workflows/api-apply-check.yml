@@ -6,9 +6,14 @@ on:
     branches: ['review/**']
 permissions:
   contents: read
+concurrency:
+  group: api-apply-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  audit:
+  static:
     runs-on: ubuntu-24.04
+    outputs:
+      playwright: ${{ steps.toolchain.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,13 +24,83 @@ jobs:
       - name: Verify snapshot and version
         run: |
           node -e "const fs=require('fs'),v=require('./version.json');if(!fs.readFileSync(v.entry).equals(fs.readFileSync(v.snapshot)))process.exit(1)"
-      - name: Install browser test tools
+      - name: Resolve one exact Playwright version for both workers
+        id: toolchain
+        shell: bash
         run: |
-          npm install --no-save --no-package-lock playwright
-          npx playwright install --with-deps chromium webkit
+          set -euo pipefail
+          version="$(npm view playwright version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Playwright version: $version" >> "$GITHUB_STEP_SUMMARY"
+  browser:
+    needs: static
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            install: 'chromium webkit'
+          - engine: webkit
+            install: 'webkit'
+    env:
+      PW_VERSION: ${{ needs.static.outputs.playwright }}
+      PW_BROWSERS: ${{ matrix.install }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore npm download cache
+        id: npm-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-ubuntu24-${{ runner.arch }}-node22-pw-${{ needs.static.outputs.playwright }}
+      - name: Install exact browser test tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          time npm install --no-save --no-package-lock "playwright@$PW_VERSION"
+          test "$(node -p "require('playwright/package.json').version")" = "$PW_VERSION"
+      - name: Restore versioned browser binaries (DEV-SPEED-01 trial)
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-ubuntu24-${{ runner.arch }}-${{ needs.static.outputs.playwright }}-${{ matrix.engine }}-v1
+      - name: Install required browsers and OS dependencies even on cache hit
+        shell: bash
+        run: |
+          set -euo pipefail
+          time npx playwright install --with-deps $PW_BROWSERS
       - name: Verify CALLBACK-01 on Chromium and WebKit
+        if: matrix.engine == 'chromium'
         run: node tests/callback-01-browser.cjs
       - name: Verify API 1–7 on real Chromium
+        if: matrix.engine == 'chromium'
         run: node audit-api-browser.cjs
       - name: Verify live mobile jump on WebKit
+        if: matrix.engine == 'webkit'
         run: node audit-api-browser.cjs --webkit-tail
+      - name: Record DEV-SPEED-01 cache evidence
+        if: always()
+        env:
+          ENGINE: ${{ matrix.engine }}
+          NPM_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
+          BROWSER_HIT: ${{ steps.browser-cache.outputs.cache-hit }}
+        run: |
+          printf 'Engine: %s\nPlaywright: %s\nNPM exact cache hit: %s\nBrowser exact cache hit: %s\n' "$ENGINE" "$PW_VERSION" "$NPM_HIT" "$BROWSER_HIT" >> "$GITHUB_STEP_SUMMARY"
+  audit:
+    if: always()
+    needs: [static, browser]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every original API test lane to succeed
+        env:
+          STATIC: ${{ needs.static.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: |
+          printf 'static=%s browser=%s\n' "$STATIC" "$BROWSER"
+          test "$STATIC" = success && test "$BROWSER" = success
