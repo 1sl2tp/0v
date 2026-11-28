@@ -1,4 +1,6 @@
 # RULE — CHAT CRM 0v
+
+**DEV-SPEED-01 (CI infrastructure candidate, #330):** Giữ một workflow API cha và cổng `audit` bắt buộc. Tách Chromium/WebKit chạy song song, không fail-fast, chạy đủ CALLBACK cả hai engine và toàn bộ audit cũ. Cache tải npm và thử cache browser theo đúng phiên bản/OS/kiến trúc; luôn cài OS dependencies và kiểm tra cache hit/miss; không cache runtime dữ liệu. Dùng một version Playwright chính xác cho cả hai worker mỗi run. Không hạ ngưỡng, không coi skip/cancel là PASS, không thay đổi KB-LOCK. Chỉ phát hành sau exact-head CI đầy đủ; stage B hợp nhất với PAGES-PACKAGE-01, chưa bật auto-merge khi chưa xác nhận bảo vệ main.
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
 ## 00. Chỉ mục rule đang có hiệu lực (v13.293)
