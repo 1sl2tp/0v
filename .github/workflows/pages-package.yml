@@ -11,10 +11,18 @@ on:
         description: 'Deploy verified package (main only, after Pages source switched to GitHub Actions)'
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      deploy:
+        type: boolean
+        required: true
+      source_sha:
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: pages-package-${{ github.ref }}
+  group: ${{ inputs.deploy && github.ref == 'refs/heads/main' && '0v-pages-deploy' || format('pages-package-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   package:
@@ -24,6 +32,8 @@ jobs:
       PACKAGE_DIR: /tmp/0v-pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -33,13 +43,17 @@ jobs:
         run: |
           tar -czf "${RUNNER_TEMP}/0v-pages-measure.tar.gz" -C "$PACKAGE_DIR" .
           wc -c "${RUNNER_TEMP}/0v-pages-measure.tar.gz"
+      - name: Check publication source is still current main
+        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
       - name: Upload lightweight Pages artifact
-        if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
+        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
         uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ env.PACKAGE_DIR }}
   deploy:
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
+    if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -51,9 +65,14 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - name: Reject stale publication before deploy
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
       - uses: actions/deploy-pages@v4
         id: deployment
-      - uses: actions/checkout@v4
       - name: Verify public manifest and all current runtime bytes
         run: |
           python - <<'PY'
