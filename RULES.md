@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.299)
+## 00. Chỉ mục rule đang có hiệu lực (v13.300)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2248,3 +2248,6 @@ Add own-recipient read-only API with active AAL2 admin gate; no browser writes o
 - DraftMedia.ingest stages native picker, composer file drop and image paste under one room/session/navigation epoch. Validate MIME and decode before preview, preserve ordered items, 8 files and 15 MiB/file, revoke uncommitted ObjectURLs, cancel stale navigation/account. Native text-only paste/drop and IME remain independent. No forced focus, new editor, keyboard geometry writer, automatic upload or real send. Live send remains fail-closed pending verified MEDIA-SEND-01 contract.
 - Sources reread pinned Astryx Stack c56d72759ad2f6f86102228e22c3123530b32894 and Button f87eb657180a0de978fb3ba1c59c24909a9cc63d, Adobe SelectionManager d6ff15c5b5efd7f9be685f87f46c3ed251c093f5, MEDIA-ATTACHMENT-SOURCES. No copied runtime. Synthetic browser test on both engines for native chooser plus drop/paste events, ordering, unchanged text/selection, disabled transport and zero sends. Native OS drag/clipboard and real-device acceptance pending.
 - KB4 four protected ranges exact versus v13.299; 7 inline scripts and browser fixture parsed. Existing snapshot fixture failure on #276 reconciliation: F5 one download vs expected zero (run 46317997261 job 141519283192); no cache threshold relaxation. No production SQL, storage grant, Push/ACK or financial writes. Release blocked pending exact-head CI and backend staging. Rollback v13.299.
+
+
+MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static sharedPicker and version false, keyboardBaseline true. Restore explicit native picker captured-session guard before shared ingest; update active RULES index to candidate v13.300. No audit change, KB4 unchanged; new exact-head CI required. Snapshot F5 failure remains independent.

@@ -4147,7 +4147,7 @@ photoInput.addEventListener('cancel',()=>{finishPickerHandoff();pickerSession=nu
  }
  photoInput.addEventListener('change',()=>{
   const files=Array.from(photoInput.files),picked=finishPickerHandoff(),session=pickerSession,epoch=pickerEpoch;pickerSession=null;pickerEpoch=null;photoInput.value='';
-  if(!files.length||(isLive&&picked===null))return;
+  if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;
   void acceptDraftFiles(files,{owner:picked??active,session,epoch:epoch??navigationEpoch});
  });
  const fileTransfer=t=>!!t&&(Array.from(t.types||[]).includes('Files')||!!t.files?.length);
