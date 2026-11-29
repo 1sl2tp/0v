@@ -106,6 +106,26 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
      assert.deepEqual(sample.ids,ids.slice(-count));assert(sample.ownership&&sample.legacy===0&&sample.pairs===Math.floor(count/2)&&sample.maxLane<=2&&sample.containment<=1&&sample.ratioError<=1&&sample.pairError<=1&&sample.laneGapError<=1&&sample.physicalLatestGap<=1,JSON.stringify({count,sample}));
     }
     console.log('MEDIA-PARENT-01 C1 E4c 1–56 realtime inventory PASS '+engine+' '+party);
+    // E4d: same 56 original rows, no synthetic RPC or explicit projector call during resize.
+    // The user has to be able to rotate/resize without waiting for another Realtime message.
+    const resizeResults=[];
+    await page.locator('#messages').evaluate(t=>{t.dispatchEvent(new WheelEvent('wheel',{deltaY:100000,bubbles:true}));t.scrollTop=t.scrollHeight});
+    await settle();
+    for(const width of [320,375,390,430,390]){
+     const beforeResize=await page.evaluate(()=>({calls:window.fixtureDeltaMedia.limits.length,nodes:[...document.querySelectorAll('#messages > [data-live-message-id]')].map(n=>n.dataset.liveMessageId)}));
+     await page.setViewportSize({width,height:844});await settle();
+     const result=await page.evaluate(()=>{
+      const t=document.querySelector('#messages'),rs=[...t.children].filter(n=>n.dataset.liveMessageId),cs=getComputedStyle(t),rect=n=>n.getBoundingClientRect(),left=rect(t).left+t.clientLeft+parseFloat(cs.paddingLeft),right=left+t.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight),lanes=[];
+      let containment=0,pairError=0,ratioError=0;
+      for(const row of rs){const g=row.querySelector('[data-live-image-group="1"]'),tile=g?.querySelector('.media-tile');if(!tile)throw Error('missing image');const r=rect(row),m=rect(g),p=rect(tile),ratio=parseFloat(tile.style.getPropertyValue('--ratio'));containment=Math.max(containment,left-m.left,m.right-right);ratioError=Math.max(ratioError,Math.abs(p.width-p.height*ratio));const last=lanes.at(-1);if(last&&Math.abs(last.top-r.top)<=1){pairError=Math.max(pairError,Math.abs(m.left-last.right-6),Math.abs(r.bottom-last.bottom));last.right=m.right;last.count++}else lanes.push({top:r.top,bottom:r.bottom,right:m.right,count:1})}
+      return {viewport:innerWidth,ids:rs.map(n=>n.dataset.liveMessageId),ownership:rs.every(n=>n.parentElement===t&&n.dataset.messageActions==='true'),pairs:lanes.filter(l=>l.count===2).length,maxLane:Math.max(...lanes.map(l=>l.count)),containment,pairError,ratioError,calls:window.fixtureDeltaMedia.limits.length,tailDistance:Math.max(0,t.scrollHeight-t.clientHeight-t.scrollTop),lastRowBottom:rect(rs.at(-1)).bottom,viewportBottom:rect(t).bottom};
+     });
+     console.log('MEDIA-PARENT-01 C1 E4d resize '+engine+' '+party+' '+width,JSON.stringify({...result,ids:undefined,beforeCalls:beforeResize.calls}));
+     assert.deepEqual(result.ids,beforeResize.nodes);assert(result.ownership&&result.maxLane<=2&&result.containment<=1&&result.pairError<=1&&result.ratioError<=1,JSON.stringify({width,result}));
+     resizeResults.push(result);
+    }
+    console.log('MEDIA-PARENT-01 C1 E4d resize PASS '+engine+' '+party,JSON.stringify(resizeResults.map(x=>({width:x.viewport,pairs:x.pairs,tailDistance:x.tailDistance}))));
+
    }
   }finally{try{await page.evaluate(()=>window.__fixtureC1Pair?.restore())}finally{await page.close()}}
  }
