@@ -36,8 +36,24 @@ module.exports=async function mediaC1DeltaProof(browser,engine){
    await page.goto(origin+'?live=1&delta=1&cachecheck=1&apicheck=1');
    await page.locator('#contacts').getByText('Media Delta fixture',{exact:true}).click();
    await waitIds(ids.slice(-30));
+   // Rows can arrive before Main.finishNavigation commits the route and initial tail.
    const pair=ids.slice(30,32),tile=page.locator('#messages > [data-live-message-id="'+pair[0]+'"] .media-tile');
-   await tile.scrollIntoViewIfNeeded();await page.waitForFunction(id=>{const n=document.querySelector('[data-live-message-id="'+id+'"] [data-image-state=ready] img');return n?.complete&&n.naturalWidth>0},pair[0],{timeout:30000});
+   const diagnostic=()=>page.evaluate(({id,admin})=>{
+    const t=document.querySelector('#messages'),row=t?.querySelector('[data-live-message-id="'+id+'"]'),g=row?.querySelector('[data-live-image-group]'),tile=g?.querySelector('.media-tile'),img=tile?.querySelector('img'),rect=n=>{if(!n)return null;const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+    let view=null;try{view=JSON.parse(sessionStorage.getItem('0v.view.v1:'+admin)||'null')}catch{}
+    return {screen:document.querySelector('#app')?.dataset.screen,room:t?.dataset.liveRoom,view,top:t?.scrollTop,max:t?t.scrollHeight-t.clientHeight:null,thread:rect(t),row:rect(row),group:rect(g),tile:rect(tile),state:tile?.dataset.imageState,phase:tile?.dataset.imagePhase,srcScheme:img?.src?.split(':')[0],complete:img?.complete,naturalWidth:img?.naturalWidth,readyCount:t?.querySelectorAll('[data-image-state=ready]').length,loadingCount:t?.querySelectorAll('[data-image-state=loading]').length,errorCount:t?.querySelectorAll('[data-image-state=error]').length,stats:window.crmCacheStats?.(),fixture:window.fixtureDeltaMedia};
+   },{id:pair[0],admin});
+   try{
+    await page.waitForFunction(({admin,peer,room})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+admin)||'null');return v?.screen==='chat'&&v.contact===peer&&document.querySelector('#messages')?.dataset.liveRoom===room},{admin,peer,room},{timeout:15000});
+    await settle();
+    console.log('MEDIA-PARENT-01 C1 E3d before target '+engine+' '+party,JSON.stringify(await diagnostic()));
+    // Establish explicit history-reading intent before scrolling to a distant image.
+    await page.locator('#messages').evaluate(t=>t.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true})));
+    await tile.scrollIntoViewIfNeeded();await settle();
+    console.log('MEDIA-PARENT-01 C1 E3d target visible '+engine+' '+party,JSON.stringify(await diagnostic()));
+    await page.waitForFunction(id=>{const n=document.querySelector('[data-live-message-id="'+id+'"] [data-image-state=ready] img');return n?.complete&&n.naturalWidth>0},pair[0],{timeout:30000});
+   }catch(error){console.error('MEDIA-PARENT-01 C1 E3d target failure '+engine+' '+party,JSON.stringify(await diagnostic()));throw error}
+   console.log('MEDIA-PARENT-01 C1 E3d target ready '+engine+' '+party,JSON.stringify(await diagnostic()));
    // Apply the E3a equal-width candidate to the original direct message nodes and leave active across paging/viewer.
    const geometry=await page.evaluate(({pair,party})=>{
     const t=document.querySelector('#messages'),nodes=pair.map(id=>t.querySelector(':scope > [data-live-message-id="'+id+'"]')),groups=nodes.map(n=>n.querySelector('[data-live-image-group="1"]')),saved=new Map();
