@@ -21,15 +21,17 @@ jobs:
           node-version: '22'
       - run: node --test tests/callback-01-policy.test.mjs
       - run: node audit-design.cjs
+      - name: Verify release gate offline (no GitHub writes)
+        run: python3 tests/dev-speed-release-gate.test.py
       - name: Verify snapshot and version
         run: |
           node -e "const fs=require('fs'),v=require('./version.json');if(!fs.readFileSync(v.entry).equals(fs.readFileSync(v.snapshot)))process.exit(1)"
-      - name: Resolve one exact Playwright version for both workers
+      - name: Use pinned Playwright version for both workers
         id: toolchain
         shell: bash
         run: |
           set -euo pipefail
-          version="$(npm view playwright version)"
+          version="1.65.1"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Playwright version: $version" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+// PAGES-PACKAGE-01: build from committed bytes only; never alter source or history.
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto'),cp=require('node:child_process'),assert=require('node:assert/strict');
+const git=(args,encoding='utf8')=>cp.execFileSync('git',args,{encoding,maxBuffer:64*1024*1024});
+const sha=git(['rev-parse','HEAD']).trim(),root=git(['rev-parse','--show-toplevel']).trim();
+process.chdir(root);
+const out=process.argv[2];
+if(!out||!path.isAbsolute(out)||path.resolve(out)===root||!path.resolve(out).startsWith(path.resolve(os.tmpdir())+path.sep))throw Error('Output must be a new absolute directory inside the OS temp directory');
+if(fs.existsSync(out))throw Error('Output already exists');
+const entries=git(['ls-tree','-r','-l','-z',sha]).split('\0').filter(Boolean).map(line=>{const i=line.indexOf('\t'),[mode,type,oid,size]=line.slice(0,i).split(/\s+/);return {mode,type,oid,size:Number(size),name:line.slice(i+1)}});
+const by=new Map(entries.map(e=>[e.name,e]));
+const read=name=>{const e=by.get(name);assert(e&&e.type==='blob'&&['100644','100755'].includes(e.mode),'Not a regular tracked file: '+name);const b=git(['show',sha+':'+name],null);assert.equal(b.length,e.size);return b};
+const manifest=JSON.parse(read('version.json')),ver=manifest.version;
+assert(/^v\d+\.\d+$/.test(ver)&&manifest.entry==='index.html'&&manifest.billEntry==='bill.html'&&manifest.snapshot==='release-'+ver+'.html'&&/^keyboard-probe-v\d+\.\d+\.html$/.test(manifest.keyboardProbe),'Invalid manifest paths');
+const blob=b=>crypto.createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
+for(const f of [manifest.entry,manifest.billEntry,manifest.snapshot])assert.equal(blob(read(f)),manifest.gitBlobSha,'Manifest blob mismatch: '+f);
+const snapshots=entries.filter(e=>/^release-v\d+\.\d+\.html$/.test(e.name)).sort((a,b)=>{const p=a.name.match(/\d+/g).map(Number),q=b.name.match(/\d+/g).map(Number);return q[0]-p[0]||q[1]-p[1]});
+assert.equal(snapshots[0]?.name,manifest.snapshot,'Manifest must identify newest snapshot');
+const live=new Set([manifest.snapshot,...snapshots.slice(0,3).map(e=>e.name),'release-v13.33.html','release-v13.258.html']);
+const required=new Set([manifest.entry,manifest.billEntry,manifest.snapshot,manifest.keyboardProbe,'manifest.webmanifest','release-check.html','.nojekyll',...live]);
+for(const name of required)assert(by.has(name),'Missing public dependency: '+name);
+const regular=entries.filter(e=>!e.name.includes('/')&&(!/^release-v/.test(e.name)||live.has(e.name))&&(/\.(html|webmanifest|json|ico|png|svg|css|js|woff2?)$/.test(e.name)||e.name==='.nojekyll'));
+const exact=new Set(regular.map(e=>e.name));
+for(const name of required)assert(exact.has(name),'Excluded required file '+name);
+const historical=snapshots.filter(e=>!live.has(e.name));
+const sourceURL=name=>'https://github.com/1sl2tp/0v/blob/'+sha+'/'+name;
+const stub=name=>Buffer.from('<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lưu trữ '+name+'</title><main style="max-width:42rem;margin:3rem auto;padding:1rem;font:16px system-ui"><h1>Phiên bản lưu trữ</h1><p>'+name+' được giữ nguyên trong lịch sử Git, không chạy trực tiếp tại URL này.</p><p><a href="'+sourceURL(name)+'">Xem mã nguồn đúng phiên bản trên GitHub</a></p><p><a href="./index.html">Mở phiên bản hiện hành</a></p><p>Khôi phục bằng quy trình phát hành có kiểm thử; không tự chuyển phiên bản.</p></main></html>\n');
+const bytes=regular.reduce((s,e)=>s+e.size,0)+historical.reduce((s,e)=>s+stub(e.name).length,0);
+assert(bytes<=12*1024*1024,'Pages package exceeds 12 MiB; review public dependencies');
+fs.mkdirSync(out,{recursive:false});
+for(const e of regular)fs.writeFileSync(path.join(out,e.name),read(e.name),{flag:'wx'});
+for(const e of historical)fs.writeFileSync(path.join(out,e.name),stub(e.name),{flag:'wx'});
+for(const e of regular)assert.equal(blob(fs.readFileSync(path.join(out,e.name))),e.oid,'Changed public bytes: '+e.name);
+for(const e of historical)assert(fs.readFileSync(path.join(out,e.name),'utf8').includes(sourceURL(e.name)));
+assert.equal(fs.readdirSync(out).length,regular.length+historical.length);
+const sourceBytes=entries.filter(e=>e.type==='blob').reduce((s,e)=>s+e.size,0);
+console.log(JSON.stringify({version:ver,sourceCommit:sha,blob:manifest.gitBlobSha,sourceBytes,packageBytes:bytes,exactFiles:regular.map(e=>e.name),archiveNoticeCount:historical.length,archiveURLsAreNotExecutable:true,retainedSnapshots:[...live],reductionPercent:Math.round((1-bytes/sourceBytes)*10000)/100},null,2));

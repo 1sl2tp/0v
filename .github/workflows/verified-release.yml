@@ -1,7 +1,7 @@
 name: Publish verified 0v release
 on:
   workflow_run:
-    workflows: ['API application check']
+    workflows: ['API application check', 'Bank database fixture', 'SCROLL-01 S6 single tail writer', 'CACHE-LIFECYCLE-01 delta policy candidate', 'Focused bill evidence cache']
     types: [completed]
 permissions:
   contents: write
@@ -16,8 +16,12 @@ jobs:
     if: github.repository == '1sl2tp/0v' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      mode: ${{ steps.release.outputs.mode }}
+      merge_sha: ${{ steps.release.outputs.merge_sha }}
     steps:
-      - name: Verify exact trusted PR, merge and request Pages build
+      - name: Verify exact trusted PR, merge and route Pages publication
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -40,7 +44,8 @@ jobs:
               if not isinstance(v,str) or not re.fullmatch(r'v\d{1,6}\.\d{1,6}',v): raise ValueError('Invalid release version')
               return tuple(map(int,v[1:].split('.')))
           run=json.load(open(os.environ['GITHUB_EVENT_PATH']))['workflow_run']
-          if run.get('workflow_id')!=429232143 or run.get('head_repository',{}).get('full_name')!=repo: skip('wrong workflow or repository')
+          trusted={429232143:'.github/workflows/api-apply-check.yml',429904975:'.github/workflows/bank-db-fixture.yml',432317252:'.github/workflows/scroll-01-s6.yml',432298793:'.github/workflows/cache-delta-candidate.yml',432612903:'.github/workflows/focused-bill-evidence-cache.yml'}
+          if trusted.get(run.get('workflow_id'))!=run.get('path') or run.get('head_repository',{}).get('full_name')!=repo: skip('wrong workflow or repository')
           head=run.get('head_sha','')
           refs=run.get('pull_requests') or []
           if len(refs)!=1: skip('CI did not identify exactly one PR')
@@ -59,15 +64,93 @@ jobs:
           if candidate.get('entry')!='index.html' or candidate.get('snapshot')!='release-'+v+'.html': skip('bad release paths')
           index=contents('index.html',head); snapshot=contents(candidate['snapshot'],head)
           if index['sha']!=snapshot['sha'] or index['sha']!=candidate.get('gitBlobSha'): skip('snapshot/blob mismatch')
-          allowed={'index.html','version.json','RULES.md','AGENTS.md','CHANGE-CHECK.md','audit-design.cjs','audit-api-browser.cjs',candidate['snapshot']}
+          allowed={'index.html','bill.html','version.json','RULES.md','ROADMAP.md','AGENTS.md','CHANGE-CHECK.md','audit-design.cjs','audit-api-browser.cjs',candidate['snapshot']}
           if pr.get('changed_files',0)>100: skip('too many changed files')
           files=api('/pulls/'+str(pr['number'])+'/files?per_page=100')
           if len(files)!=pr.get('changed_files') or any(x['filename'] not in allowed and not re.fullmatch(r'references/[A-Za-z0-9_-]+\.md',x['filename']) for x in files): skip('outside release file scope; manual review')
+          # Exact-head evidence, latest attempt first. A newer run on a different base cannot inherit an older pass.
+          def required_workflows(changed):
+              required={429232143,429904975}
+              if 'index.html' in changed: required.update((432317252,432298793,432612903))
+              return required
+          def release_checks(payload,expected_head,expected_base,pr_number,branch,repo_id,required):
+              runs=payload.get('workflow_runs',[])
+              if payload.get('total_count')!=len(runs): return False,{'error':'incomplete run listing'}
+              latest={}
+              for item in runs:
+                  if item.get('event')!='pull_request' or item.get('head_sha')!=expected_head or item.get('head_branch')!=branch: continue
+                  if item.get('repository',{}).get('full_name')!=repo or item.get('head_repository',{}).get('full_name')!=repo: continue
+                  wid=item.get('workflow_id')
+                  if wid not in trusted or item.get('path')!=trusted[wid]: return False,{'error':'unexpected exact-head PR workflow'}
+                  key=(item.get('run_number',0),item.get('run_attempt',0),item.get('id',0))
+                  if wid not in latest or key>latest[wid][0]: latest[wid]=(key,item)
+              evidence={}
+              for w in sorted(required|set(latest)):
+                  if w not in latest:
+                      evidence[trusted[w]]={'status':'missing'}
+                      continue
+                  item=latest[w][1]
+                  matching=[p for p in item.get('pull_requests',[]) if p.get('number')==pr_number and p.get('head',{}).get('sha')==expected_head and p.get('head',{}).get('ref')==branch and p.get('base',{}).get('sha')==expected_base and p.get('base',{}).get('ref')=='main' and p.get('head',{}).get('repo',{}).get('id')==repo_id and p.get('base',{}).get('repo',{}).get('id')==repo_id]
+                  evidence[trusted[w]]={'id':item.get('id'),'attempt':item.get('run_attempt'),'status':item.get('status'),'conclusion':item.get('conclusion'),'exact_pr_base':len(matching)==1}
+              return all(evidence[trusted[w]].get('status')=='completed' and evidence[trusted[w]].get('conclusion')=='success' and evidence[trusted[w]].get('exact_pr_base') for w in required|set(latest)),evidence
+          changed={f['filename'] for f in files}
+          required=required_workflows(changed)
+          # Workflow edits, SQL, fixtures and backend are excluded from the release allowlist.
+          def read_checks():
+              result=api('/actions/runs?event=pull_request&head_sha='+urllib.parse.quote(head,safe='')+'&per_page=100')
+              ok,evidence=release_checks(result,head,main,pr['number'],pr['head']['ref'],pr['base']['repo']['id'],required)
+              print('Exact-head workflow evidence:',json.dumps(evidence,sort_keys=True))
+              return ok
+          if not read_checks():
+              print('Deferred: missing, pending, cancelled or failed required workflow; later successful completion rechecks all')
+              sys.exit(0)
+          # Preserve the four current-main protected ranges byte-for-byte even if a candidate edits its audit script.
+          def read_text(path,ref):
+              return base64.b64decode(contents(path,ref)['content']).decode('utf-8')
+          def protected_part(text,a,b):
+              start=text.find(a); end=text.find(b,start+len(a)) if start>=0 else -1
+              if start<0 or end<=start or text.count(a)!=1: raise ValueError('Missing or ambiguous KB4 marker: '+a)
+              return text[start:end]
+          before=read_text('index.html',main); after=read_text('index.html',head)
+          for a,b in [('// KeyboardController:','/* Opt-in dynamic'),('let preFocusAnchor=null;','// The form-width ResizeObserver'),('function composerMode(',"draft.addEventListener('input',resizeDraft)"),('/* Surface Parent:','/* FL owner:')]:
+              if protected_part(before,a,b)!=protected_part(after,a,b): skip('KB4 changed; manual review required')
+          if candidate.get('billEntry')!='bill.html' or contents('bill.html',head)['sha']!=index['sha']: skip('bill entry/blob mismatch')
           if api('/compare/'+main+'...'+head).get('merge_base_commit',{}).get('sha')!=main: skip('head is not based on current main')
           if api('/git/ref/heads/main')['object']['sha']!=main: skip('main moved during validation')
+          # Resolve the configured Pages source before mutating main; unknown mode fails closed.
+          mode=api('/pages').get('build_type')
+          if mode not in ('legacy','workflow'): skip('unknown Pages build_type')
+          if mode=='workflow':
+              if candidate.get('billEntry')!='bill.html' or contents('bill.html',head)['sha']!=index['sha']: skip('bill entry/blob mismatch')
+          if api('/git/ref/heads/main')['object']['sha']!=main: skip('main moved while checking Pages source')
+          if not read_checks(): skip('required CI changed during validation')
+          fresh=api('/pulls/'+str(pr['number']))
+          if fresh.get('state')!='open' or fresh.get('draft') or fresh['head']['sha']!=head or fresh['base']['sha']!=main: skip('PR changed before merge')
+          # GitHub must enforce an up-to-date base at the merge boundary, not just our preflight.
+          # No automatic merge until active strict rules include the stable API and Bank checks.
+          def strict_rule_ok(rules):
+              for rule in rules:
+                  if rule.get('type')!='required_status_checks': continue
+                  p=rule.get('parameters',{})
+                  contexts={c.get('context') for c in p.get('required_status_checks',[])}
+                  if p.get('strict_required_status_checks_policy') is True and ('audit' in contexts or 'API application check / audit' in contexts) and ('postgres-fixture' in contexts or 'Bank database fixture / postgres-fixture' in contexts): return True
+              return False
+          if not strict_rule_ok(api('/rules/branches/main')): skip('strict active main ruleset requiring audit and bank is not verified')
+          if api('/git/ref/heads/main')['object']['sha']!=main: skip('main moved before merge')
           merged=api('/pulls/'+str(pr['number'])+'/merge','PUT',{'sha':head,'merge_method':'merge'})
           if not merged.get('merged'): raise RuntimeError('Merge rejected')
           print('Merged verified release',v,merged.get('sha'))
+          merge_sha=merged.get('sha','')
+          if not re.fullmatch(r'[0-9a-f]{40}',merge_sha): raise RuntimeError('Missing merge SHA')
+          if api('/git/ref/heads/main')['object']['sha']!=merge_sha: raise RuntimeError('Main changed after merge; do not publish stale source')
+          parents=[p.get('sha') for p in api('/git/commits/'+merge_sha).get('parents',[])]
+          if parents!=[main,head]: raise RuntimeError('Merged parents do not match the tested base and head; do not deploy')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              print('mode='+mode,file=out)
+              print('merge_sha='+merge_sha,file=out)
+          if mode=='workflow':
+              print('Route verified merge to lightweight package',merge_sha)
+              sys.exit(0)
           # GITHUB_TOKEN merge alone does not trigger branch-based Pages.
           build=api('/pages/builds','POST',{})
           print('Pages build requested:',build.get('status'))
@@ -88,3 +171,14 @@ jobs:
               time.sleep(8)
           raise RuntimeError('Merged, but public Pages version not yet verified')
           PY
+  publish-package:
+    needs: publish
+    if: needs.publish.outputs.mode == 'workflow'
+    uses: ./.github/workflows/pages-package.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      deploy: true
+      source_sha: ${{ needs.publish.outputs.merge_sha }}
