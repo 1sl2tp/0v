@@ -1268,3 +1268,7 @@ Base #336 squash f07b403; exact-head CI 5/5 success, Chromium/WebKit mobile dire
 ## v13.298 — GEO-PWA-FULLSCREEN-01 E1 native diagnostic (opt-in)
 - E1 prep 42f275f; isolated exact CSS/JS lab 0349fa1, run 46265749396: Chromium 115/115 (141355212151), WebKit 115/115 (141355212364). Synthetic standalone/viewport 780→844 CSS px; no native E4 claim. v13.297 public proof run 46265020682, main 62eb3a4.
 - Source delta from E1 to release is version-label replacement only; 4 KB locked regions byte-identical to accepted main. Runtime blob 78183cc6aa8a98437bca5761484762eb77a3a808 shared by index, technical bill mirror, and release-v13.298 snapshot; no business logic change, no backend/SQL/cache/ledger. Lab is isolated, full release CI and device still pending. Rollback to v13.297 or close trial to restore A.
+
+
+## v13.299 — MEDIA-PARENT-02 E1 adaptive image layout
+- KB4 byte-identical 4/4 vs accepted v13.298 main 32ff06f. Index, technical bill mirror, snapshot same blob 1d401f8c4e51c89b9e384bf84962d5e0c01172bd. New media scope only; no change to bill finance, SQL, cache transport or sổ thu. Existing CI assertions retained and expanded, no lowered threshold. Actual browser/native results pending; revert v13.298 if regression.

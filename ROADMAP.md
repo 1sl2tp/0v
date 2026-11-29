@@ -716,3 +716,7 @@ Base #336 squash f07b403; exact-head CI 5/5 success, Chromium/WebKit mobile dire
 ## v13.298 — GEO-PWA-FULLSCREEN-01 E1 native diagnostic (opt-in)
 - E1 prep 42f275f; isolated exact CSS/JS lab 0349fa1, run 46265749396: Chromium 115/115 (141355212151), WebKit 115/115 (141355212364). Synthetic standalone/viewport 780→844 CSS px; no native E4 claim. v13.297 public proof run 46265020682, main 62eb3a4.
 - Next: full exact-head 5/5, merge, Pages HTTP proof, then iPhone installed PWA: menu → Đo hình học PWA → A screenshot → B screenshot → A rollback, repeat after foreground and compare Safari. Evaluate app/list edge and keyboard safety before considering default B. No runtime business change.
+
+
+## v13.299 — MEDIA-PARENT-02 E1 adaptive image layout
+- E1 prep 25e29f2. Extend actual Media parent geometry fixture 6→16 patterns at 4 widths × 2 engines; 1–56 × 5 ratio patterns × A/B planner per width, retain E4c–f real runtime mixed fixture, cache, viewer and anchor gates ≤1px. CI and native E4 pending. No parallel owner; existing PWA A/B remains. Release when exact-head 5/5 and device gate met.

@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.298)
+## 00. Chỉ mục rule đang có hiệu lực (v13.299)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2223,3 +2223,7 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 ## v13.298 — GEO-PWA-FULLSCREEN-01 E1 native diagnostic (opt-in)
 - E1 prep 42f275f; isolated exact CSS/JS lab 0349fa1, run 46265749396: Chromium 115/115 (141355212151), WebKit 115/115 (141355212364). Synthetic standalone/viewport 780→844 CSS px; no native E4 claim. v13.297 public proof run 46265020682, main 62eb3a4.
 - Default A unchanged. B is an explicitly toggled, temporary CSS trial only for iOS standalone resting live directory; support 100lvh, pause on search/keyboard/editable focus/dialog/chat/CRM/bill/desktop; clear on closing diagnostic. No second viewport writer, no changes to KB4. Directory uses max(existing safe bottom, env safe bottom), no double add. Report screen/layout/body/viewport/units/app/panel/list and active vs paused state. No forced full-screen claim; compare native cold/resume and A/B screenshots. If clipped or not improved revert A. Source comparison: chat index.source.html 1d27b7a; Ionic core.scss b68ff4d; Adobe useViewportSize.ts b0401db; WebKit 254868/237961. No upstream code copied.
+
+
+## v13.299 — MEDIA-PARENT-02 E1 adaptive image layout
+- User approved: MediaController is sole geometry owner. Portrait single max 260×360 CSS px, balanced max 280, landscape max 320; bill profile unchanged. Album 2–4 selects stack/pair/lead portrait/lead wide/tail single/bookends/quad from normalized metadata; shared row ratio from geometric mean, bounded .65–1.6, 4px gap; crop only thumbnails, full viewer remains unchanged. Wide consecutive messages stack; other pairs retain independent width floor, 6px lane gap and original IDs. No +N, ordered groups max 4; no new cache, network, scroll, SQL or financial writer. Sources studied: Astryx Stack c56d727, Adobe Virtualizer 3959c1c, Flickr justified-layout 657d4cf (row ratio, bounded height and spacing); no dependencies copied. Device proof required before acceptance.
