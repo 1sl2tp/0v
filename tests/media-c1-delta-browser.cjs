@@ -25,6 +25,7 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
  const html=source.replace(boundary,'window.__fixtureC1Scroll=ScrollController;\n'+boundary);
  for(const party of ['A','B']){
   const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  console.log('MEDIA-PARENT-01 C1 E5 default regression '+engine+' '+party+' '+(runtime?'normal URL':'diagnostic baseline opt-out'));
   const settle=()=>page.evaluate(async()=>{for(let i=0;i<8;i++)await new Promise(requestAnimationFrame)});
   const report=()=>page.evaluate(()=>{const t=document.querySelector('#messages'),S=window.__fixtureC1Scroll;return {ids:[...t.children].filter(n=>n.dataset.liveMessageId).map(n=>n.dataset.liveMessageId),anchor:S.captureReadingAnchor(t),position:S.savedPosition(),top:t.scrollTop,limits:fixtureDeltaMedia.limits.slice(),legacy:fixtureDeltaMedia.legacy,owners:[...t.children].filter(n=>n.dataset.liveMessageId).every(n=>n.parentElement===t&&n.dataset.messageActions==='true')}});
   const waitIds=expected=>page.waitForFunction(expected=>[...document.querySelectorAll('#messages > [data-live-message-id]')].map(n=>n.dataset.liveMessageId).join('|')===expected.join('|'),expected,{timeout:30000});
@@ -33,7 +34,8 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
    await page.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
    await page.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
    await page.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
-   await page.goto(origin+'?live=1&delta=1&cachecheck=1&apicheck=1'+(runtime?'&mediac1=1':''));
+   await page.goto(origin+'?live=1&delta=1&cachecheck=1'+(runtime?'':'&apicheck=1&mediac1=0'));
+   if(runtime){const q=new URL(page.url()).searchParams;assert(!q.has('apicheck')&&!q.has('mediac1'),'default candidate must not use diagnostics to enable C1');}
    await page.locator('#contacts').getByText('Media Delta fixture',{exact:true}).click();
    await waitIds(ids.slice(-30));
    // Rows can arrive before Main.finishNavigation commits the route and initial tail.

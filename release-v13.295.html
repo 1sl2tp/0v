@@ -2977,8 +2977,9 @@ const LiveAuthAPI=Object.freeze({
 // Independent live admin UI.
 function mountLiveChat(root){
  root.dataset.liveChat="true";
- const c1Experimental=layoutParams.get('mediac1')==='1'&&layoutParams.get('apicheck')==='1';
  const standaloneBills=location.pathname.endsWith('/bill.html')||new URLSearchParams(location.search).get('view')==='bills';
+ // C1 default-on release candidate (Draft only until native E4); diagnostic opt-out for baseline proof.
+ const c1Experimental=!standaloneBills&&!(layoutParams.get('apicheck')==='1'&&layoutParams.get('mediac1')==='0');
  if(standaloneBills){root.dataset.billWorkspace='standalone';document.title='Rà soát Bill · v13.295';}
  const endpoint='https://vtqhbhrkdxirqeqkgylo.supabase.co',publicKey='sb_publishable_3ms4nAPXQwBN18Zo2yNoIg_d4WrHu04';
  let client=null,scope=null,reader=null,rows=[],selected=null,epoch=0,choice=0,snapshotRead=0,busy=false,heartbeat=0,sending=false;const drafts=new Map(),pending=new Map(),mediaUrls=new Set();let mediaObserver=null,auditMediaObserver=null;const auditMediaUrls=new Set(),auditDisplayLeases=new Set(),liveImageResources=new Map();let liveImageObserver=null;
