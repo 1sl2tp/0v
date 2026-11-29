@@ -2608,8 +2608,10 @@ const DraftMedia=(()=>{
     if(!kind){rejected++;continue}
     if(list(id).length+staged.length>=limit){overflow++;continue}
     const alt=file.name||'Ảnh đính kèm';
-    if(kind!=='image'){staged.push({kind,blob:file,alt,mime:MediaController.normalizeMime(file.type)});continue}
-    const blob=MediaController.imageBlob(file);if(!blob){rejected++;continue}
+    // Take ownership of exact bytes before a native chooser can release its File backing.
+    let owned;try{const bytes=await file.arrayBuffer();if(!valid())return {status:'stale'};if(bytes.byteLength!==file.size){rejected++;continue}owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)})}catch{rejected++;continue}
+    if(kind!=='image'){staged.push({kind,blob:owned,alt,mime:owned.type});continue}
+    const blob=MediaController.imageBlob(owned);if(!blob){rejected++;continue}
     let src=URL.createObjectURL(blob);
     try{const img=new Image();img.src=src;await img.decode();
      if(!valid())return {status:'stale'};
@@ -4145,10 +4147,15 @@ photoInput.addEventListener('cancel',()=>{finishPickerHandoff();pickerSession=nu
    Popup.open({type:'form',title:'Một số tệp chưa được thêm',description:[result.rejected?result.rejected+' tệp không hợp lệ hoặc không được hỗ trợ.':'',result.overflow?'Tối đa '+DraftMedia.limit+' tệp mỗi bản nháp; '+result.overflow+' tệp chưa được thêm.':'','Mỗi tệp tối đa 15 MB.'].filter(Boolean).join(' ')})
   }
  }
- photoInput.addEventListener('change',()=>{
-  const files=Array.from(photoInput.files),picked=finishPickerHandoff(),session=pickerSession,epoch=pickerEpoch;pickerSession=null;pickerEpoch=null;photoInput.value='';
-  if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;
-  void acceptDraftFiles(files,{owner:picked??active,session,epoch:epoch??navigationEpoch});
+ photoInput.addEventListener('change',async()=>{
+  const files=Array.from(photoInput.files),picked=finishPickerHandoff(),session=pickerSession,epoch=pickerEpoch;pickerSession=null;pickerEpoch=null;
+  try{
+   if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;
+   await acceptDraftFiles(files,{owner:picked??active,session,epoch:epoch??navigationEpoch});
+  }finally{
+   // Do not invalidate native file bytes during ingestion or clear a newer selection.
+   if(photoInput.files.length===files.length&&files.every((file,i)=>photoInput.files[i]===file))photoInput.value='';
+  }
  });
  const fileTransfer=t=>!!t&&(Array.from(t.types||[]).includes('Files')||!!t.files?.length);
  draftForm.addEventListener('dragover',e=>{if(!fileTransfer(e.dataTransfer))return;e.preventDefault();e.dataTransfer.dropEffect=validDraftMedia(draftMediaContext())&&!DraftMedia.busy()?'copy':'none'});

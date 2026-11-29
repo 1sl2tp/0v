@@ -9,6 +9,7 @@ const dial="window.location.href='tel:'+phone";
 assert.equal(source.split(dial).length,2);
 // Test-only trace, no production diagnostics or extra focus writes.
 const probes=[
+ ["owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)})","owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)});window.__draftTrace?.push({phase:'owned-bytes',size:owned.size,mime:owned.type})"],
  ["function validDraftMedia(ctx){return ","function validDraftMedia(ctx){const ok="],
  ["&&(!isLive||livePickerValid(ctx.session))}","&&(!isLive||livePickerValid(ctx.session));window.__draftTrace?.push({phase:'context',ok,ownerMatches:ctx.owner===active,epochMatches:ctx.epoch===navigationEpoch,pending:navigationPending,inert:draftForm.inert,screen:app.dataset.screen,hidden:app.hidden,sessionOk:!isLive||livePickerValid(ctx.session)});return ok}"],
  ["if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;","window.__draftTrace?.push({phase:'picker-change',count:files.length,types:files.map(f=>f.type),sizes:files.map(f=>f.size),picked:picked!==null,sessionOk:!isLive||livePickerValid(session),epochMatches:epoch===navigationEpoch});if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;"],
@@ -24,12 +25,13 @@ const sdk=
  // MEDIA-DRAFT-02: real chooser plus synthetic drop/paste; no external sends.
  await page.waitForFunction(()=>!document.querySelector('#composer').inert);
  const d02=page.locator('#draft'),rail02=page.locator('[data-draft-media] .draft-media-item');await d02.fill('Bản nháp ảnh');await d02.focus();await d02.evaluate(e=>e.setSelectionRange(2,5));
- const png02=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=16;c.height=24;return c.toDataURL('image/png').split(',')[1]});
+ const png02=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=16;c.height=24;const x=c.getContext('2d');x.fillStyle='#224466';x.fillRect(0,0,16,24);return c.toDataURL('image/png').split(',')[1]});
  await page.evaluate(()=>{window.__draftTrace=[];for(const type of ['change','cancel'])document.querySelector('[data-draft-media-picker]').addEventListener(type,e=>window.__draftTrace.push({phase:'native-'+type,count:e.target.files?.length??0}),true)});
  const [pick02]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#mediaBtn').click()]);
  await pick02.setFiles({name:'picker.png',mimeType:'image/png',buffer:Buffer.from(png02,'base64')});
  const wait02=n=>page.waitForFunction(n=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===n&&document.querySelector('#composer').dataset.mediaPending==='false',n);
  await wait02(1).catch(async e=>{console.error('MEDIA-DRAFT-02 picker diagnostic '+engine.name(),JSON.stringify(await page.evaluate(()=>({trace:window.__draftTrace,composer:{pending:document.querySelector('#composer').dataset.mediaPending,picker:document.querySelector('#composer').dataset.nativePicker,attachments:document.querySelector('#composer').dataset.hasAttachments},tiles:document.querySelectorAll('[data-draft-media] .draft-media-item').length,dialog:!!document.querySelector('dialog[open]')}))));throw e});
+ assert.equal(await page.locator('[data-draft-media-picker]').evaluate(e=>e.files.length),0);assert.equal(await page.evaluate(()=>window.__draftTrace.filter(x=>x.phase==='owned-bytes').length),1);
  const dropped02=await page.evaluate(async()=>{const c=document.createElement('canvas');c.width=24;c.height=16;const b=await new Promise(r=>c.toBlob(r,'image/png'));const e=new Event('drop',{bubbles:true,cancelable:true});Object.defineProperty(e,'dataTransfer',{value:{types:['Files'],files:[new File([b],'drop-a.png',{type:'image/png'}),new File([b],'drop-b.png',{type:'image/png'})]}});return !document.querySelector('#draft').dispatchEvent(e)});
  assert(dropped02);await wait02(3);
  const pasted02=await page.evaluate(async()=>{const c=document.createElement('canvas');c.width=c.height=16;const b=await new Promise(r=>c.toBlob(r,'image/png'));const e=new Event('paste',{bubbles:true,cancelable:true});Object.defineProperty(e,'clipboardData',{value:{files:[],items:[{kind:'file',getAsFile:()=>new File([b],'paste.png',{type:'image/png'})}],getData:()=>''}});return !document.querySelector('#draft').dispatchEvent(e)});
