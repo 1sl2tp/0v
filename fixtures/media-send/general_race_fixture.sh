@@ -82,3 +82,22 @@ assert json.loads(query(sql)) == receipt
 assert query(f"select asset_id from forward_fixture.committed where actor='{m.account}' and client_key='{m.client_id}'") == m.asset_id
 print("PASS: Python manifest = PostgreSQL reserved asset = canonical ACK; exact replay")
 PY
+
+# MEDIA-SEND batch: one text + ordered JPEG/PNG assets, transactional ACK/event.
+test "$(psql -X -Atc 'select current_database()')" = forward_fixture_ci
+psql -X -v ON_ERROR_STOP=1 -f fixtures/media-send/batch_transaction_fixture.sql
+batch_post(){
+ psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'
+begin;
+select media_batch_fixture.commit_mock('A','S','R','20000000-0000-4000-8000-000000000003','Ảnh mẫu',media_batch_fixture.items(9,10));
+select pg_sleep(0.3);
+commit;
+SQL
+}
+batch_post >"$tmp/batch_a" & a=$!
+batch_post >"$tmp/batch_b" & b=$!
+wait "$a";wait "$b";cmp "$tmp/batch_a" "$tmp/batch_b"
+test "$(psql -X -Atc 'select count(*) from media_batch_fixture.message')" = 2
+test "$(psql -X -Atc 'select count(*) from media_batch_fixture.asset')" = 10
+test "$(psql -X -Atc 'select count(*) from media_batch_fixture.event')" = 2
+echo 'MEDIA-BATCH fixture PASS: 1–8 contract, ordered ACK, revoked replay denied, transaction rollback, concurrent identical request'
