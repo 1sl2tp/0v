@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.297)
+## 00. Chỉ mục rule đang có hiệu lực (v13.298)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2218,3 +2218,8 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 ## GEO-PWA-FULLSCREEN-01 E0 / MOBILE-GLASS-07 v13.297
 - User screenshot shows dark selected outline from global button[aria-pressed=true] and blue-gray Top. Directory Surface scopes neutral face/rail/recess/edge/pressed tokens, one 1px neutral selection outline; focus-visible and contrast/forced-colors retain accessible rings; geometry and shared composer paint unchanged. Astryx tokens.stylex.ts pinned 7ca09a9: separate semantic surfaces and focus. Existing approved glass performance gates retained; adapt Top comparison to neutral candidate.
 - Edgecheck extends existing read-only measurement: app-to-directory, directory-to-scrollport, scrollport-to-visualViewport, safe-bottom/padding and client/scroll extent. No new viewport owner or forced height, no change to KB4. Native screenshot alone does not distinguish iOS occlusion from app clipping; actual measurement needed before changing height. v13.297: publish neutral Top when CI passes. Real iOS edge remains unverified; do not claim full-screen fixed.
+
+
+## v13.298 — GEO-PWA-FULLSCREEN-01 E1 native diagnostic (opt-in)
+- E1 prep 42f275f; isolated exact CSS/JS lab 0349fa1, run 46265749396: Chromium 115/115 (141355212151), WebKit 115/115 (141355212364). Synthetic standalone/viewport 780→844 CSS px; no native E4 claim. v13.297 public proof run 46265020682, main 62eb3a4.
+- Default A unchanged. B is an explicitly toggled, temporary CSS trial only for iOS standalone resting live directory; support 100lvh, pause on search/keyboard/editable focus/dialog/chat/CRM/bill/desktop; clear on closing diagnostic. No second viewport writer, no changes to KB4. Directory uses max(existing safe bottom, env safe bottom), no double add. Report screen/layout/body/viewport/units/app/panel/list and active vs paused state. No forced full-screen claim; compare native cold/resume and A/B screenshots. If clipped or not improved revert A. Source comparison: chat index.source.html 1d27b7a; Ionic core.scss b68ff4d; Adobe useViewportSize.ts b0401db; WebKit 254868/237961. No upstream code copied.
