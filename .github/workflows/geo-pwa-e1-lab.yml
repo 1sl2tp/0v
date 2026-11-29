@@ -1,0 +1,44 @@
+name: GEO PWA E1 isolated browser lab
+on:
+  push:
+    branches: ['lab/geo-pwa-e1']
+permissions:
+  contents: read
+jobs:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright
+      - run: npx playwright install --with-deps ${{ matrix.engine }}
+      - name: Verify exact candidate CSS and diagnostic lifecycle in isolation
+        run: |
+          cat > .geo-pwa-e1-lab.cjs <<'NODE'
+          const fs=require('node:fs'),assert=require('node:assert/strict'),{chromium,webkit}=require('playwright');
+          const src=fs.readFileSync('index.html','utf8'), css=src.slice(src.indexOf('/* GEO-PWA-FULLSCREEN-01 E1:'),src.indexOf('/* GEO-SHELL-EDGE-01:'));
+          const js=src.slice(src.indexOf('/* GEO-PWA-FULLSCREEN-01: read-only native evidence'),src.indexOf('</script>',src.indexOf('/* GEO-PWA-FULLSCREEN-01: read-only native evidence')));
+          assert(css.includes('--pwa-edge-active:1')&&js.includes('function mountEdgecheck()'));
+          new Function(js);
+          const base='*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;position:fixed;inset:0;overflow:hidden}[hidden]{display:none!important}#app{position:fixed;top:var(--view-top,0px);width:100%;height:var(--view-height,100dvh);overflow:hidden}.directory{height:100%;display:grid;grid-template-rows:52px 0 minmax(0,1fr)}.contacts{grid-row:3;min-height:0;overflow:auto;padding-bottom:var(--safe-visible-bottom,0px)}';
+          const html='<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>'+base+css+'</style><div id=app data-live-chat=true data-screen=contacts data-keyboard=false style="--view-height:780px;--safe-visible-bottom:34px"><section class=directory data-search-open=false><header>Top</header><div></div><section class=contacts>'+('<p>fixture</p>'.repeat(50))+'</section></section></div><input id=field><dialog>popup</dialog>';
+          (async()=>{for(const [name,engine] of Object.entries({chromium,webkit})){if(process.argv[2]&&process.argv[2]!==name)continue;const browser=await engine.launch();let count=0;try{for(const width of [320,375,390,430,1024])for(const standalone of [false,true]){const page=await browser.newPage({viewport:{width,height:844},isMobile:width<768,hasTouch:width<768,userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'});await page.setContent(html);await page.evaluate(standalone=>Object.defineProperty(navigator,'standalone',{configurable:true,value:standalone}),standalone);await page.addScriptTag({content:js});await page.evaluate(()=>{mountEdgecheck();mountEdgecheck()});assert.equal(await page.locator('aside[aria-label="Đo hình học PWA"]').count(),1);const button=page.getByRole('button',{name:'Thử B: 100lvh'});assert.equal(await button.isVisible(),standalone);const read=()=>page.evaluate(()=>{const a=document.querySelector('#app'),d=a.querySelector('.directory'),l=d.querySelector('.contacts'),r=a.getBoundingClientRect();return{h:r.height,active:getComputedStyle(a).getPropertyValue('--pwa-edge-active').trim(),gap:r.bottom-d.getBoundingClientRect().bottom,listGap:d.getBoundingClientRect().bottom-l.getBoundingClientRect().bottom,pad:parseFloat(getComputedStyle(l).paddingBottom)}});const check=async(expected,active)=>{const x=await read();assert(Math.abs(x.h-expected)<=1,JSON.stringify({width,standalone,x,expected}));assert.equal(x.active,active?'1':'');assert(Math.abs(x.gap)<=1&&Math.abs(x.listGap)<=1&&x.pad===34,JSON.stringify(x));count++};await check(780,false);
+          if(standalone){await button.click();const active=width<768;await check(active?844:780,active);for(const [set,reset] of [
+          [()=>document.querySelector('.directory').dataset.searchOpen='true',()=>document.querySelector('.directory').dataset.searchOpen='false'],
+          [()=>document.querySelector('#app').dataset.keyboard='true',()=>document.querySelector('#app').dataset.keyboard='false'],
+          [()=>document.querySelector('#app').dataset.screen='chat',()=>document.querySelector('#app').dataset.screen='contacts'],
+          [()=>document.querySelector('#app').dataset.screen='crm',()=>document.querySelector('#app').dataset.screen='contacts'],
+          [()=>document.querySelector('dialog').showModal(),()=>document.querySelector('dialog').close()],
+          [()=>document.querySelector('#field').focus(),()=>document.querySelector('#field').blur()],
+          [()=>document.querySelector('#app').dataset.billWorkspace='standalone',()=>delete document.querySelector('#app').dataset.billWorkspace],
+          [()=>document.querySelector('#app').dataset.liveChat='false',()=>document.querySelector('#app').dataset.liveChat='true']]){await page.evaluate(set);await check(780,false);await page.evaluate(reset);await check(active?844:780,active)}await page.getByRole('button',{name:'Về A: viewport hiện tại'}).click();await check(780,false);await button.click();await check(active?844:780,active)}
+          await page.getByRole('button',{name:'Ẩn số đo'}).click();await check(780,false);assert.equal(await page.locator('aside[aria-label="Đo hình học PWA"]').count(),0);await page.close()}
+          console.log('GEO-PWA E1 isolated exact CSS + diagnostic JS '+name+' '+count+'/'+count+' PASS; simulated viewport and standalone only; no native claim');}finally{await browser.close()}}})().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+          node .geo-pwa-e1-lab.cjs ${{ matrix.engine }}
