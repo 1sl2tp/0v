@@ -150,10 +150,13 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
     await page.waitForFunction(()=>!window.__fixtureC1Scroll.interacting());await settle();
     const lateBefore=await page.evaluate(id=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');window.__lateC1Tile=t;return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),url:t.querySelector('img')?.src,downloads:window.fixtureDeltaMedia.downloads}},ids[0]);
     assert(Math.abs(lateBefore.ratio-4/3)<.01,JSON.stringify(lateBefore));
+    await page.locator('#messages').evaluate(t=>t.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true})));await page.locator('[data-live-message-id="'+ids[25]+'"]').scrollIntoViewIfNeeded();await page.waitForFunction(()=>!window.__fixtureC1Scroll.interacting());await settle();
+    const lateAnchor=(await report()).anchor;assert(lateAnchor?.id);
     await inventory(56,'known');
     const lateAfter=await page.evaluate(({id,url})=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),sameTile:t===window.__lateC1Tile,urlSame:!!url&&t.querySelector('img')?.src===url,downloads:window.fixtureDeltaMedia.downloads}},{id:ids[0],url:lateBefore.url});
-    console.log('MEDIA-PARENT-01 C1 E4f late metadata '+engine+' '+party,JSON.stringify({beforeRatio:lateBefore.ratio,...lateAfter}));
-    assert(Math.abs(lateAfter.ratio-.5)<.01&&lateAfter.sameTile&&lateAfter.urlSame,JSON.stringify(lateAfter));
+    const lateOffset=await page.evaluate(id=>{const t=document.querySelector('#messages'),n=t.querySelector('[data-live-message-id="'+id+'"]');return n?n.getBoundingClientRect().top-t.getBoundingClientRect().top:null},lateAnchor.id),lateDrift=lateOffset===null?null:Math.abs(lateOffset-lateAnchor.offset);
+    console.log('MEDIA-PARENT-01 C1 E4f late metadata '+engine+' '+party,JSON.stringify({beforeRatio:lateBefore.ratio,beforeDownloads:lateBefore.downloads,...lateAfter,drift:lateDrift}));
+    assert(Math.abs(lateAfter.ratio-.5)<.01&&lateAfter.sameTile&&lateAfter.urlSame&&lateAfter.downloads===lateBefore.downloads&&lateDrift!==null&&lateDrift<=1,JSON.stringify({lateAfter,lateDrift}));
 
 
    }

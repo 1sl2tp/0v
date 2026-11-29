@@ -1245,6 +1245,17 @@ image({src,width,height,alt='',lazy=true}){const img=make('img');img.alt=alt;img
  // Fixed display ratios are decided only from metadata at slot creation, never from decode.
  fixedRatios(assets){if(!Array.isArray(assets)||assets.length<1||assets.length>4)throw new RangeError('Media slots support 1–4 items');return assets.map(a=>{const w=a?.width??a?.width_px,h=a?.height??a?.height_px;return Number.isFinite(w)&&Number.isFinite(h)&&w>0&&h>0?Math.max(.5,Math.min(3,w/h)):assets.length===1?4/3:1})},
  singleDisplayProfile(asset){const ratio=this.fixedRatios([asset])[0];return {ratio,kind:ratio<.85?'portrait':ratio>1.2?'landscape':'balanced'}},
+ // C1: accept known dimensions for the same non-bill single slot without replacing its image or lease.
+ reconcileSingleDimensions(row,assets){
+  if(assets.length!==1||row.dataset.liveBillMessage||row.dataset.livePending||row.dataset.liveCallback==='true')return false;
+  const asset=assets[0],w=asset.width??asset.width_px,h=asset.height??asset.height_px;
+  if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0)return false;
+  const box=row.querySelector(':scope > [data-live-image-group="1"][data-live-fixed-image="true"]:not([data-live-fixed-bill])');
+  if(!box||box.dataset.liveMediaKey!==this.liveAssetKey(assets,false))return false;
+  const grid=box.querySelector(':scope > [data-fixed-media="true"]'),tile=grid?.querySelector(':scope > .media-tile');if(!tile)return false;
+  const {ratio,kind}=this.singleDisplayProfile(asset);if(Math.abs(parseFloat(tile.style.getPropertyValue('--ratio'))-ratio)<1e-9)return false;
+  tile.style.setProperty('--ratio',String(ratio));grid.dataset.mediaFrameProfile=kind;grid.style.setProperty('--single-media-ratio',String(ratio));box.dataset.liveSingleProfile=kind;box.style.setProperty('--single-media-ratio',String(ratio));return true;
+ },
  fixedGallery(assets,onLoad){const {grid,tiles}=this.frameGallery(assets,(ratio,i)=>{const tile=this.tileFrame(ratio,'Tải ảnh '+(i+1));const status=make('span');status.dataset.fixedImageStatus='true';tile.append(status);tile.dataset.imageState='idle';status.textContent='Tải ảnh';tile.onclick=()=>{const img=tile.querySelector('img');if(img&&tile.dataset.imageState==='ready'){const images=tiles.filter(t=>t.dataset.imageState==='ready').map(t=>t.querySelector('img')).filter(Boolean);this.openImage(img,images,images.indexOf(img))}else if(tile.dataset.imageState!=='loading')onLoad()};return tile});grid.dataset.fixedMedia='true';return {grid,tiles}},
  fixedImagePhase(slot,phase){const status=slot.querySelector('[data-fixed-image-status]');if(!status)return;slot.dataset.imagePhase=phase;const labels={queue:'Chờ ảnh…',shared:'Chờ ảnh đang xử lý…',ram:'Đọc bộ nhớ…',revision:'Xác minh ảnh…',cache:'Đọc ảnh đã lưu…',network:'Đang tải…',decode:'Giải mã ảnh…',paint:'Hiển thị ảnh…'};if(slot.dataset.imageState==='loading'&&labels[phase])status.textContent=labels[phase]},
  fixedImageState(slot,state,item=null){const status=slot.querySelector('[data-fixed-image-status]');if(!status)return;
@@ -3532,8 +3543,9 @@ function mountLiveChat(root){
   const previousOrder=[...thread.children],changed=previousOrder.length!==wanted.length||wanted.some((node,i)=>node!==previousOrder[i]);
   const wantedSet=new Set(wanted);for(const node of previousOrder)if(!wantedSet.has(node))node.remove();
   let cursor=thread.firstElementChild;for(const node of wanted){if(node!==cursor)thread.insertBefore(node,cursor);cursor=node.nextElementSibling}
-  if(changed){for(let i=0;i<wanted.length;i++)if(wanted[i].dataset.liveMessageId)Message.flow(wanted[i-1],wanted[i]);if(c1Experimental)MediaController.projectConsecutiveImages(thread);ScrollController.observeContent()}else if(!ScrollController.tailObserver)ScrollController.observeContent();const latest=Message.latest(msgs);Message.markLatest(thread,wanted.find(x=>x.dataset.liveMessageId===latest?.id)||null);publishLatest(row,latest,assets,LiveChatSnapshotPolicy.knowsMedia(snapshot,latest?.id),!!latest?.localAck);
-  if(preserve&&changed)ScrollController.finishProjection(projection,thread);
+  let dimensionsChanged=false;if(c1Experimental){const byId=new Map();for(const asset of assets){const list=byId.get(asset.message_id)||[];list.push(asset);byId.set(asset.message_id,list)}for(const node of wanted)if(node.dataset.liveMessageId&&MediaController.reconcileSingleDimensions(node,byId.get(node.dataset.liveMessageId)||[]))dimensionsChanged=true}
+  if(changed){for(let i=0;i<wanted.length;i++)if(wanted[i].dataset.liveMessageId)Message.flow(wanted[i-1],wanted[i]);}if(changed||dimensionsChanged){if(c1Experimental)MediaController.projectConsecutiveImages(thread);ScrollController.observeContent()}else if(!ScrollController.tailObserver)ScrollController.observeContent();const latest=Message.latest(msgs);Message.markLatest(thread,wanted.find(x=>x.dataset.liveMessageId===latest?.id)||null);publishLatest(row,latest,assets,LiveChatSnapshotPolicy.knowsMedia(snapshot,latest?.id),!!latest?.localAck);
+  if(preserve&&(changed||dimensionsChanged))ScrollController.finishProjection(projection,thread);
  }
  async function fetchLiveSnapshot(row,owner,n){
   const seq=++snapshotRead;const msgs=await reader.thread(row.id);if(scope!==owner||choice!==n||snapshotRead!==seq)return null;const deltaMedia=deltaAssets(row.conversationId,msgs);let assets=[],mediaKnown=!row.conversationId;const latest=Message.latest(msgs);
