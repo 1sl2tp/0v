@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.295)
+## 00. Chỉ mục rule đang có hiệu lực (v13.296)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -17,7 +17,7 @@ Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đa
 | Material / edge | SURFACE-MOBILE-OPTICS-01–02, SURFACE-CONTEXT-01–04, SURFACE-01–02 (cấu trúc chung), SURFACE-API-01–05 | SUR-01–03, GL-01–08 và SURFACE-03 về lựa chọn vật liệu |
 | Desktop layout | DESKTOP-01–04 | chiều rộng cột desktop trước v13.18 |
 | Bill layout | MOBILE-BILL-LAYOUT-01, LIVE-BILL-PAIR-01, GEO-ADAPT-01 | CARD-03 cũ bắt buộc hai cột |
-| Geometry / Layout | MOBILE-DIRECTORY-01, GEO-API-01–08, GEO-ADAPT-03, DESKTOP-04, BOTTOM-04, COMP-04 | phép đo chỉ hợp với composer một hàng |
+| Geometry / Layout | MOBILE-DIRECTORY-02, MOBILE-DIRECTORY-01, GEO-API-01–08, GEO-ADAPT-03, DESKTOP-04, BOTTOM-04, COMP-04 | phép đo chỉ hợp với composer một hàng |
 Các rule nghiệp vụ, bảo mật, thao tác không bị thay thế nếu không được nêu rõ. Khi sửa một owner, phải đối chiếu các owner khác và ghi kết quả chưa kiểm chứng.
 
 ## 01. Quản trị
@@ -2207,3 +2207,9 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 
 ### MEDIA-PARENT-01 C1 E5c — preserve live routing for legacy baseline
 - 67f6744 CI 4/5: API46239474552 job141272785516 failed Chromium at audit-api-browser.cjs:490, 30s waiting room B. Diagnostic screen=contacts but SDK calls absent. Root cause: Chromium ordinary URL ?cachepackage=0 is implicit live; adding apicheck/mediac1 without live=1 switches to demo by existing route predicate. Add explicit live=1 only to baseline fixture URL and assert live root + SDK calls before room B. Keep original 6px assertion, default E3d/E4c–f and native checkpoint proof unchanged. No runtime change; no thresholds relaxed. WebKit/baseline/E4/native checkpoint not reached in failed run. Focused 8/8, Bank/Scroll/Cache PASS; KB4 and HTML/manifest unchanged. Keep #333 Draft until exact-head 5/5 and native Web/PWA evidence; no merge or publication.
+
+
+## MOBILE-DIRECTORY-02 — cột nội dung và ngày tin cuối
+- Layout contact-row: tên và preview cùng cột 2, cùng mép trái/phải; cột giờ riêng 72px ở live, khoảng cách hiện hành theo token cha. Preview một dòng ellipsis, không tràn xuống cột giờ; giữ hàng 64px, badge và avatar.
+- Contact.reconcile lấy latestAt đã xác thực (kể cả hint Realtime và cache) để FormatAPI.directoryTime hiển thị theo TimeAPI Asia/Ho_Chi_Minh: hôm nay HH:mm, hôm qua Hôm qua, cùng năm dd/MM, khác năm dd/MM/yy; thiếu/invalid để trống. Không đổi thời gian gốc, thứ tự, cache schema hoặc nghiệp vụ. Tính lại mỗi lần projection.
+- Đo 320/375/390/430 hai engine: hai mép tên/preview ≤1px, không lấn giờ, giờ không cắt, hàng/ID ổn định; kiểm thử mốc nửa đêm VN và năm mới. Nguồn Astryx Stack c56d727 (trục/gap cha), Adobe Virtualizer 3959c1c (giữ geometry ổn định). KB4 giữ nguyên.
