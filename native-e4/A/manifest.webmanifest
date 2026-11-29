@@ -1,0 +1,11 @@
+{
+  "id": "./native-299-A",
+  "name": "0v v13.299 TEST A",
+  "short_name": "0v 299 A",
+  "lang": "vi",
+  "start_url": "./?live=1&delta=1&cachecheck=1&scrolls4=1",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff"
+}

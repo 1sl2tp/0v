@@ -1,0 +1,12 @@
+{
+  "candidate": "78628e16980fdba859c3e7dc2f0018507c5fa1d7",
+  "originalGitBlob": "1d401f8c4e51c89b9e384bf84962d5e0c01172bd",
+  "previewGitBlob": "76500906a84c919f77f584fee2aa86736827bb32",
+  "party": "B",
+  "syntheticData": true,
+  "network": "CSP connect-src none; local SDK; dummy endpoint",
+  "KB4": "4/4 exact",
+  "inlineScriptsParsed": 8,
+  "releaseEligible": false,
+  "native": "NOT_TESTED"
+}
