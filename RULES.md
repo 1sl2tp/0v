@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.296)
+## 00. Chỉ mục rule đang có hiệu lực (v13.297)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2213,3 +2213,8 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 - Layout contact-row: tên và preview cùng cột 2, cùng mép trái/phải; cột giờ riêng 72px ở live, khoảng cách hiện hành theo token cha. Preview một dòng ellipsis, không tràn xuống cột giờ; giữ hàng 64px, badge và avatar.
 - Contact.reconcile lấy latestAt đã xác thực (kể cả hint Realtime và cache) để FormatAPI.directoryTime hiển thị theo TimeAPI Asia/Ho_Chi_Minh: hôm nay HH:mm, hôm qua Hôm qua, cùng năm dd/MM, khác năm dd/MM/yy; thiếu/invalid để trống. Không đổi thời gian gốc, thứ tự, cache schema hoặc nghiệp vụ. Tính lại mỗi lần projection.
 - Đo 320/375/390/430 hai engine: hai mép tên/preview ≤1px, không lấn giờ, giờ không cắt, hàng/ID ổn định; kiểm thử mốc nửa đêm VN và năm mới. Nguồn Astryx Stack c56d727 (trục/gap cha), Adobe Virtualizer 3959c1c (giữ geometry ổn định). KB4 giữ nguyên.
+
+
+## GEO-PWA-FULLSCREEN-01 E0 / MOBILE-GLASS-07 v13.297
+- User screenshot shows dark selected outline from global button[aria-pressed=true] and blue-gray Top. Directory Surface scopes neutral face/rail/recess/edge/pressed tokens, one 1px neutral selection outline; focus-visible and contrast/forced-colors retain accessible rings; geometry and shared composer paint unchanged. Astryx tokens.stylex.ts pinned 7ca09a9: separate semantic surfaces and focus. Existing approved glass performance gates retained; adapt Top comparison to neutral candidate.
+- Edgecheck extends existing read-only measurement: app-to-directory, directory-to-scrollport, scrollport-to-visualViewport, safe-bottom/padding and client/scroll extent. No new viewport owner or forced height, no change to KB4. Native screenshot alone does not distinguish iOS occlusion from app clipping; actual measurement needed before changing height. v13.297: publish neutral Top when CI passes. Real iOS edge remains unverified; do not claim full-screen fixed.
