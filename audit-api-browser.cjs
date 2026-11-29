@@ -710,7 +710,7 @@ function mediaParentProof(){
         assert(proof.anchor?.id===anchor.id&&Math.abs(proof.anchor.offset-anchor.offset)<=1,JSON.stringify({anchor,proof}));
         // C1 E3a: render the E2 candidate on the actual direct message nodes, test-only.
         // Do not reparent nodes, publish styles, or install another scroll writer.
-        const rendered=await pg.evaluate(({projected,metrics,party,anchor})=>{
+        const renderC1Candidate=({projected,metrics,party,anchor})=>{
          const thread=document.querySelector('#messages'),nodes=[...thread.children],byId=new Map(nodes.filter(n=>n.dataset.liveMessageId).map(n=>[n.dataset.liveMessageId,n]));
          const anchorNode=byId.get(anchor.id),anchorY=anchorNode?.getBoundingClientRect().top;
          const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
@@ -746,7 +746,8 @@ function mediaParentProof(){
           }finally{restore()}
          }
          return {cases:out,restored:nodes.every((n,i)=>thread.children[i]===n),restoredAnchorDrift:anchorNode?Math.abs(anchorNode.getBoundingClientRect().top-anchorY):null};
-        },{projected,metrics:ratioMetrics,party,anchor});
+        };
+        const rendered=await pg.evaluate(renderC1Candidate,{projected,metrics:ratioMetrics,party,anchor});
         console.log('MEDIA-PARENT-01 C1 E3a DOM '+engine+' '+width+' '+party,JSON.stringify(rendered));
         assert(rendered.restored&&rendered.restoredAnchorDrift!==null&&rendered.restoredAnchorDrift<=1,JSON.stringify(rendered));
         for(const c of rendered.cases){assert.deepEqual(c.ids,proof.metrics.slice(0,c.count).map(m=>m.id));assert(c.owners&&c.actual<=c.baseline+1&&c.maxPairError<=1&&c.maxLaneGapError<=1&&c.physicalLatestGap<=1&&c.anchorDrift!==null&&c.anchorDrift<=1&&c.scrollDrift<=1,JSON.stringify(c))}
@@ -754,17 +755,19 @@ function mediaParentProof(){
         // C1 E3b: real RPC fixture mutations after restoring candidate styles.
         // This is a lifecycle baseline, not a claim that the candidate survives live mutations.
         const original=await pg.evaluate(()=>({incoming:window.fixtureIncoming,assets:window.fixturePressureAssets}));
-        const ids=proof.metrics.map(m=>m.id),target=ids[1],boundary=ids[3];
+        const ids=proof.metrics.map(m=>m.id),target=ids[1],boundary=ids[3],early=prefix+party+'-early';
         const states=[];
         const change=async kind=>{
-         const expected=kind==='delete'?ids.filter(id=>id!==target):ids;
-         await pg.evaluate(({original,target,boundary,kind})=>{
+         const expected=kind==='delete'?ids.filter(id=>id!==target):kind==='earlier-insert'?[early,...ids]:ids;
+         await pg.evaluate(({original,target,boundary,early,first,kind})=>{
           let incoming=original.incoming,assets=original.assets;
           if(kind==='delete'){incoming=incoming.filter(m=>m.id!==target);assets=assets.filter(a=>a.message_id!==target)}
+          // Earlier chronological insertion through the same intercepted refresh RPC, not paginated history.
+          if(kind==='earlier-insert'){const m=incoming.find(x=>x.id===first),a=assets.find(x=>x.message_id===first);incoming=[...incoming,{...m,id:early,created_at:new Date(Date.parse(m.created_at)-1000).toISOString()}];assets=[...assets,{...a,id:early+'-asset',message_id:early}]}
           if(kind==='late-metadata'){assets=assets.map(a=>a.message_id===target?{...a,width_px:32,height_px:64,storage_key:'fixture/image.png'}:a)}
           if(kind==='text-boundary'){incoming=incoming.map(m=>m.id===boundary?{...m,body:'C1 synthetic text boundary'}:m);assets=assets.filter(a=>a.message_id!==boundary)}
           window.fixtureIncoming=incoming;window.fixturePressureAssets=assets;window.fixtureRealtime({eventType:'UPDATE'});
-         },{original,target,boundary,kind});
+         },{original,target,boundary,early,first:ids[0],kind});
          await pg.waitForFunction(({prefix,party,expected,kind,target,boundary})=>{
           const rows=[...document.querySelectorAll('#messages > [data-live-message-id]')].filter(n=>n.dataset.liveMessageId.startsWith(prefix+party+'-'));
           if(rows.map(n=>n.dataset.liveMessageId).join('|')!==expected.join('|'))return false;
@@ -793,11 +796,51 @@ function mediaParentProof(){
          assert(result.owners&&result.overlap<=1&&result.anchorId===anchor.id&&result.anchorDrift!==null&&result.anchorDrift<=1,JSON.stringify(result));
          if(kind==='text-boundary')assert(!result.groups.flat().includes(boundary)&&result.groups.length>=2,JSON.stringify(result));
          if(kind==='restore')assert.deepEqual(result.groups.flat(),ids);
+         // E3c: re-read actual media dimensions after the real fixture update.
+         // Reproject each eligible run independently; never pair across text or rhythm boundaries.
+         const reflow=await pg.evaluate(({groups,party})=>{
+          const t=document.querySelector('#messages'),cs=getComputedStyle(t),available=t.clientWidth-parseFloat(cs.paddingLeft)-parseFloat(cs.paddingRight);
+          const map=new Map([...t.children].map(n=>[n.dataset.liveMessageId,n]));
+          const round=x=>Math.round(x*100)/100;
+          return {available,runs:groups.map(ids=>ids.map(id=>{
+           const n=map.get(id),r=n.getBoundingClientRect(),g=n.querySelector('[data-live-image-group="1"]').getBoundingClientRect(),tile=n.querySelector('.media-tile').getBoundingClientRect();
+           return {id,party,rhythm:n.dataset.messageRhythm,rowWidth:round(r.width),rowHeight:round(r.height),mediaWidth:round(g.width),mediaHeight:round(g.height),ratio:tile.width/tile.height};
+          }))};
+         },{groups:result.groups,party});
+         let pairs=0,maxError=0,checked=0;
+         for(const metrics of reflow.runs){
+          const p=mediaC1RatioPlan(metrics,reflow.available,reference);
+          assert.deepEqual(p.lanes.flatMap(l=>l.ids),metrics.map(m=>m.id));
+          const plan={...p,count:metrics.length,ratioHeight:p.height};
+          const fresh=await pg.evaluate(renderC1Candidate,{projected:[plan],metrics,party,anchor});
+          assert(fresh.restored&&fresh.restoredAnchorDrift!==null&&fresh.restoredAnchorDrift<=1,JSON.stringify(fresh));
+          const c=fresh.cases[0];
+          assert.deepEqual(c.ids,metrics.map(m=>m.id));
+          assert(c.owners&&c.actual<=c.baseline+1&&c.maxPairError<=1&&c.maxLaneGapError<=1&&c.physicalLatestGap<=1&&c.anchorDrift!==null&&c.anchorDrift<=1&&c.scrollDrift<=1,JSON.stringify(c));
+          pairs+=p.pairs;checked+=metrics.length;maxError=Math.max(maxError,c.maxPairError,c.maxLaneGapError,c.physicalLatestGap,c.anchorDrift,c.scrollDrift);
+         }
+         console.log('MEDIA-PARENT-01 C1 E3c reprojection '+engine+' '+width+' '+party+' '+kind,JSON.stringify({runs:reflow.runs.length,checked,pairs,maxError,anchorId:result.anchorId}));
          states.push(result);
         };
-        try{for(const kind of ['delete','restore','late-metadata','restore','text-boundary','restore'])await change(kind)}
+        try{for(const kind of ['delete','restore','late-metadata','restore','text-boundary','restore','earlier-insert','restore'])await change(kind)}
         finally{await pg.evaluate(original=>{window.fixtureIncoming=original.incoming;window.fixturePressureAssets=original.assets;window.fixtureRealtime({eventType:'UPDATE'})},original)}
-        assert.equal(states.length,6);
+        assert.equal(states.length,8);
+        // Viewer lifecycle on the restored, real fixture (candidate styles are not active).
+        const firstTile=pg.locator('#messages > [data-live-message-id="'+ids[0]+'"] .media-tile').first();
+        await firstTile.scrollIntoViewIfNeeded();await frames();
+        const beforeViewer=await readPosition();
+        try{
+         await firstTile.click();await pg.locator('[data-media-viewer-stage]').waitFor({state:'visible'});
+         await pg.getByRole('dialog',{name:'Xem ảnh'}).getByRole('button',{name:'Đóng',exact:true}).click();
+         await pg.locator('[data-media-viewer-stage]').waitFor({state:'detached'});await frames();
+         const afterViewer=await readPosition(),drift=Math.abs(afterViewer.state.edge.top-beforeViewer.state.edge.top);
+         console.log('MEDIA-PARENT-01 C1 E3c viewer '+engine+' '+width+' '+party,JSON.stringify({id:ids[0],roomSame:afterViewer.room===beforeViewer.room,drift,closed:true}));
+         assert(afterViewer.room===beforeViewer.room&&drift<=1);
+        }finally{
+         await pg.locator('#messages').evaluate(m=>{m.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true}));m.scrollTop=0});
+         await pg.waitForFunction(()=>window.__fixtureScrollState().intent==='READING_HISTORY'&&document.querySelector('#messages').scrollTop<=1);
+         await frames();
+        }
 
 
        }
