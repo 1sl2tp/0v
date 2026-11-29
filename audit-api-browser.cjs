@@ -355,14 +355,14 @@ function mediaParentProof(){
      const measure=()=>({row:rect(row),name:rect(name),preview:rect(preview),time:rect(stamp),avatar:rect(avatar),badge:rect(badge)});
      const before=measure(),oldPreview=preview.textContent,oldTime=stamp.textContent;
      let after;
-     try{preview.textContent='Tin nhắn kiểm thử rất dài '.repeat(12);stamp.textContent='T7 23:59';after=measure()}
+     try{preview.textContent='Tin nhắn kiểm thử rất dài '.repeat(12);stamp.textContent='27/11/25';after=measure()}
      finally{preview.textContent=oldPreview;stamp.textContent=oldTime}
      return {width:innerWidth,directory:rect(directory),head:rect(head),filters:rect(filters),search:rect(search),list:rect(list),overflow:directory.scrollWidth-directory.clientWidth,filterOverflow:filters.scrollWidth-filters.clientWidth,rows:[...list.querySelectorAll(':scope > .contact:not([hidden])')].map(e=>rect(e).h),before,after,previewStyle:css(preview),nameStyle:css(name),timeStyle:css(stamp),sameRow:row===list.querySelector('[data-id=c]')};
    });
    const {before:a,after:b}=result;
    const near=(x,y)=>Math.abs(x-y)<=1;
    assert(result.sameRow&&near(a.row.h,64)&&near(a.avatar.w,44)&&near(a.avatar.h,44)&&result.rows.every(h=>near(h,64)),JSON.stringify(result));
-   assert(result.overflow<=1&&a.name.right<=a.time.x+1&&a.preview.right<=a.row.right+1&&result.previewStyle.whiteSpace==='nowrap'&&result.previewStyle.textOverflow==='ellipsis',JSON.stringify(result));
+   assert(result.overflow<=1&&a.name.right<=a.time.x+1&&a.preview.right<=a.time.x+1&&near(a.preview.x,a.name.x)&&near(a.preview.right,a.name.right)&&near(b.preview.right,b.name.right)&&b.preview.right<=b.time.x+1&&result.previewStyle.whiteSpace==='nowrap'&&result.previewStyle.textOverflow==='ellipsis',JSON.stringify(result));
    for(const k of ['row','avatar','name','preview','time'])for(const prop of ['x','y','w','h'])assert(near(a[k][prop],b[k][prop]),JSON.stringify({width,k,prop,result}));
    const badgeProof=await pg.evaluate(()=>{const row=document.querySelector('#contacts [data-id=c]'),old=row.querySelector('.unread-count'),prior=old?(old.dataset.unreadKind==='dot'?'•':Number(old.textContent)):0;const measure=()=>row.getBoundingClientRect().height;const initial=measure();try{window.__fixtureContactUpdate(row,{unread:1});const first=row.querySelector('.unread-count');window.__fixtureContactUpdate(row,{unread:123});const second=row.querySelector('.unread-count'),after=measure(),content=getComputedStyle(second,'::after').content;window.__fixtureContactUpdate(row,{unread:0});return {same:first===second,initial,after,overflow:second.dataset.unreadOverflow,full:second.getAttribute('aria-label'),content,cleared:!row.querySelector('.unread-count')}}finally{window.__fixtureContactUpdate(row,{unread:prior})}});
    assert(badgeProof.same&&near(badgeProof.initial,badgeProof.after)&&badgeProof.overflow==='true'&&badgeProof.full.includes('123')&&badgeProof.content.includes('99+')&&badgeProof.cleared,JSON.stringify(badgeProof));
