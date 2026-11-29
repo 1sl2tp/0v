@@ -100,22 +100,7 @@ async function cacheFirstPriorityProof(){
 }
 // MEDIA-PARENT-01: test the existing owner, not a duplicate implementation.
 // MEDIA-PARENT-01 C1 E1: counterfactual only; runtime MediaController remains sole owner.
-function mediaC1RatioPlan(metrics,available,reference,gap=6){
- const round=x=>Math.round(x*100)/100,cap=Math.min(available,reference.width),floor=(cap-gap)/2;
- // Full-width live rows are alignment rails, not media padding. Never deduct their empty width from image budget.
- const lanes=[];
- for(let i=0;i<metrics.length;){
-  const a=metrics[i],b=metrics[i+1],single={ids:[a.id],mode:'single',width:a.rowWidth,height:a.rowHeight};
-  if(!b||b.rhythm!=='run'||a.party!==b.party||![a.ratio,b.ratio].every(x=>Number.isFinite(x)&&x>0)){lanes.push(single);i++;continue}
-  const span=cap-gap,verticalA=Math.max(0,a.rowHeight-a.mediaHeight),verticalB=Math.max(0,b.rowHeight-b.mediaHeight);
-  if(span<=0){lanes.push(single);i++;continue}
-  const h=Math.min(span/(a.ratio+b.ratio),a.mediaWidth/a.ratio,b.mediaWidth/b.ratio),equalHeight=[h*a.ratio,h*b.ratio],equalWidth=[Math.min(span/2,a.mediaWidth),Math.min(span/2,b.mediaWidth)];
-  // Require each thumbnail to meet the independent two-column width, without subtracting alignment whitespace.
-  const candidates=[['equal-height',equalHeight],['equal-width',equalWidth]].map(([mode,widths])=>{const heights=[widths[0]/a.ratio,widths[1]/b.ratio];return {ids:[a.id,b.id],mode,widths:widths.map(round),heights:heights.map(round),width:round(widths[0]+widths[1]+gap),height:round(Math.max(heights[0]+verticalA,heights[1]+verticalB)),minWidth:round(Math.min(...widths))}}).filter(x=>x.minWidth>=floor-.01&&x.width<=available+.01&&x.height<a.rowHeight+b.rowHeight+gap-.01).sort((a,b)=>a.height-b.height);
-  if(candidates.length){lanes.push(candidates[0]);i+=2}else{lanes.push(single);i++}
- }
- return {floor:round(floor),cap:round(cap),lanes,height:round(lanes.reduce((s,x)=>s+x.height,0)+gap*Math.max(0,lanes.length-1)),pairs:lanes.filter(x=>x.ids.length===2).length};
-}
+
 function mediaParentProof(){
  const html=require('node:fs').readFileSync('index.html','utf8'),a=html.indexOf('const MediaController={'),b=html.indexOf('const PopupController={',a);
  assert(a>=0&&b>a);const M=new Function(html.slice(a,b)+';return MediaController')();
@@ -700,7 +685,7 @@ function mediaParentProof(){
         const reference={width:refPair.grid.width,tileWidths:refPair.tiles.map(x=>x.width)};
         const ratios=await pg.evaluate(()=>[...[{width:32,height:64},{width:64,height:32},{width:48,height:48}].map(a=>window.__fixtureMediaParent.fixedRatios([a])[0])]);
         const ratioMetrics=proof.metrics.map((m,i)=>({...m,ratio:ratios[i%3]}));
-        const projected=proof.summaries.map(s=>{const p=mediaC1RatioPlan(ratioMetrics.slice(0,s.count),proof.available,reference);return {count:s.count,baseline:s.baselineHeight,noShrink:s.candidateHeight,ratioHeight:p.height,pairs:p.pairs,floor:p.floor,cap:p.cap,lanes:p.lanes}});
+        const projected=await pg.evaluate(({summaries,ratioMetrics,available,reference})=>summaries.map(s=>{const p=window.__fixtureMediaParent.planConsecutiveImages(ratioMetrics.slice(0,s.count),available,reference);return {count:s.count,baseline:s.baselineHeight,noShrink:s.candidateHeight,ratioHeight:p.height,pairs:p.pairs,floor:p.floor,cap:p.cap,lanes:p.lanes}}),{summaries:proof.summaries,ratioMetrics,available:proof.available,reference});
         for(const p of projected){assert.deepEqual(p.lanes.flatMap(l=>l.ids),proof.metrics.slice(0,p.count).map(m=>m.id));assert(p.ratioHeight<=p.baseline+1&&p.lanes.every(l=>l.width<=proof.available+1),JSON.stringify(p));for(const l of p.lanes.filter(l=>l.ids.length===2)){for(let i=0;i<2;i++){const source=ratioMetrics.find(m=>m.id===l.ids[i]);assert(Math.abs(l.widths[i]-l.heights[i]*source.ratio)<=.03&&l.widths[i]<=source.mediaWidth+.01&&l.widths[i]>=p.floor-.01,JSON.stringify(l))}}}
         console.log('MEDIA-PARENT-01 C1 E2 PLAN '+engine+' '+width+' '+party,JSON.stringify({reference,available:proof.available,projected}));
 
@@ -809,7 +794,7 @@ function mediaParentProof(){
          },{groups:result.groups,party});
          let pairs=0,maxError=0,checked=0;
          for(const metrics of reflow.runs){
-          const p=mediaC1RatioPlan(metrics,reflow.available,reference);
+          const p=await pg.evaluate(({metrics,available,reference})=>window.__fixtureMediaParent.planConsecutiveImages(metrics,available,reference),{metrics,available:reflow.available,reference});
           assert.deepEqual(p.lanes.flatMap(l=>l.ids),metrics.map(m=>m.id));
           const plan={...p,count:metrics.length,ratioHeight:p.height};
           const fresh=await pg.evaluate(renderC1Candidate,{projected:[plan],metrics,party,anchor});

@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.294)
+## 00. Chỉ mục rule đang có hiệu lực (v13.295)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2181,3 +2181,7 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 - History prepend is a structural projection. While manual motion is active, use the existing ScrollController defer/finish transaction; preserve reading ID and offset, never add a second scroll writer. Keep the four protected keyboard ranges byte-identical. Evidence: d2ea826 job 141178523666, 30→50 rows, reading ID …030→…010 at unchanged scrollTop 1099, offset 43px; active pair geometry 0px drift. Candidate fd68851 requires Chromium/WebKit proof for moving/idle paging and active viewer before release; no change to financial logic or SQL.
 
 - E3d 4e0376e, run 46211709301 job 141186670272 SUCCESS: Chromium/WebKit A/B, 12/12 anchor/viewer observations, max drift 0px, same reading ID and viewer IDs, pair 157/157px. KB baseline true. Reconcile main #329 without changing package workflow or release policy; exact-head CI and Pages proof pending. C1 layout remains fixture-only, runtime integration separate.
+
+
+### MEDIA-PARENT-01 C1 E4a — planner ownership preparation (v13.295 candidate)
+- Transfer the exact E2 deterministic ratio planner into MediaController.planConsecutiveImages. E2/E3a/E3c browser tests now call that actual owner, not a duplicate test-side algorithm. No production DOM projection or scroll writer yet; E3d remains an inline fixture. Keep original message IDs, bill/file/text/day boundaries and protected keyboard ranges. Reconcile after #332 release, require exact-head CI and independently test actual runtime projection before enabling. v13.295 is preparation only, not a release.
