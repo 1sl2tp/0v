@@ -1,0 +1,99 @@
+name: Pages package verified
+on:
+  pull_request:
+    branches: [main]
+    paths: ['tools/pages-package.cjs', '.github/workflows/pages-package.yml']
+  push:
+    branches: ['prep/pages-package-01']
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy verified package (main only, after Pages source switched to GitHub Actions)'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      deploy:
+        type: boolean
+        required: true
+      source_sha:
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: ${{ inputs.deploy && github.ref == 'refs/heads/main' && '0v-pages-deploy' || format('pages-package-{0}', github.ref) }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PACKAGE_DIR: /tmp/0v-pages-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify committed public bytes and build lightweight package
+        run: node tools/pages-package.cjs "$PACKAGE_DIR"
+      - name: Measure compressed package
+        run: |
+          tar -czf "${RUNNER_TEMP}/0v-pages-measure.tar.gz" -C "$PACKAGE_DIR" .
+          wc -c "${RUNNER_TEMP}/0v-pages-measure.tar.gz"
+      - name: Check publication source is still current main
+        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+      - name: Upload lightweight Pages artifact
+        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.PACKAGE_DIR }}
+  deploy:
+    if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - name: Reject stale publication before deploy
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+      - uses: actions/deploy-pages@v4
+        id: deployment
+      - name: Verify public manifest and all current runtime bytes
+        run: |
+          python - <<'PY'
+          import json, hashlib, urllib.request, time
+          expected=json.load(open('version.json'))
+          origin='https://1sl2tp.github.io/0v/'
+          def read(name):
+              req=urllib.request.Request(origin+name+'?_proof='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':'0v-pages-proof'})
+              with urllib.request.urlopen(req,timeout=15) as r: return r.read()
+          def blob(b): return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+          for i in range(10):
+              try:
+                  public=json.loads(read('version.json'))
+                  assert public==expected
+                  for name in (expected['entry'],expected['snapshot'],expected['billEntry']):
+                      assert blob(read(name))==expected['gitBlobSha'], name
+                  assert read(expected['keyboardProbe'])
+                  print('PUBLIC VERIFIED',expected['version'],expected['gitBlobSha'])
+                  break
+              except Exception as e:
+                  print('Public check pending',repr(e))
+                  if i==9: raise
+                  time.sleep(8)
+          PY
