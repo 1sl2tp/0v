@@ -71,10 +71,14 @@ module.exports=async function mediaC1DeltaProof(browser,engine){
    const stages=[];
    for(const count of [50,56]){
     const more=page.locator('#messages > [data-delta-more]');await more.waitFor({state:'attached'});await page.waitForFunction(()=>!document.querySelector('#messages > [data-delta-more]').disabled);
-    await more.evaluate(n=>n.click());await waitIds(ids.slice(-count));await settle();
+    // First page is requested during manual motion; second is requested at rest.
+    if(count===56)await page.waitForFunction(()=>!window.__fixtureC1Scroll.interacting());
+    const interaction=await more.evaluate((n,count)=>{const s=window.__fixtureC1Scroll;if(count===50)document.querySelector('#messages').dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));const moving=s.interacting();n.click();return moving},count);
+    assert.equal(interaction,count===50,'history request motion precondition');
+    await waitIds(ids.slice(-count));await settle();
     const after=await report(),layout=await page.evaluate(()=>window.__fixtureC1Pair.measure());
     const drift=after.anchor?.id===before.anchor.id?Math.abs(after.anchor.offset-before.anchor.offset):null;
-    console.log('MEDIA-PARENT-01 C1 E3d delta '+engine+' '+party+' '+count,JSON.stringify({before:before.anchor,after:after.anchor,drift,layout,limits:after.limits,legacy:after.legacy,owners:after.owners}));
+    console.log('MEDIA-PARENT-01 C1 E3d delta '+engine+' '+party+' '+count,JSON.stringify({before:before.anchor,after:after.anchor,drift,layout,limits:after.limits,legacy:after.legacy,owners:after.owners,interaction}));
     assert.equal(after.legacy,0);assert(after.owners&&layout.same&&layout.active&&layout.pairError<=1&&drift!==null&&drift<=1,JSON.stringify({before,after,layout,drift}));stages.push(after);
    }
    assert(stages[0].limits.includes(50)&&stages[1].limits.includes(70));assert.equal(await page.locator('#messages > [data-delta-more]').count(),0);
