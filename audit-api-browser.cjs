@@ -1988,7 +1988,15 @@ function mediaParentProof(){
  const media=await browser.newPage({viewport:{width:390,height:844}});await media.goto(url+'?medialab=1');
  await media.locator('.contact[data-id=nv]').evaluate(el=>el.click());await media.locator('.conversation .panel-head button[data-go=crm]').evaluate(el=>el.click());
  const grids=media.locator('#moduleContent [data-media-parent=true]');assert.equal(await grids.count(),4);
- for(let i=0;i<4;i++){const tiles=grids.nth(i).locator('.media-tile');assert.equal(await tiles.count(),i+1);const styles=await tiles.evaluateAll(es=>es.map(e=>({fit:getComputedStyle(e.querySelector('img')).objectFit,w:e.getBoundingClientRect().width,h:e.getBoundingClientRect().height})));console.log('Media grid',i+1,JSON.stringify(styles));assert(styles.every(x=>x.fit===(i===0?'contain':'cover')&&x.w>0&&x.h>0));}
+ // MEDIA-PARENT-02: the fixed lab ratios N,D,V,N require single/stack/lead-wide/bookends.
+ // Stack preserves the whole photo; tiled layouts retain the cover contract.
+ const labLayouts=['single','stack','lead-wide','bookends'],labFits=['contain','contain','cover','cover'];
+ for(let i=0;i<4;i++){
+  const grid=grids.nth(i),tiles=grid.locator('.media-tile');assert.equal(await grid.getAttribute('data-media-layout'),labLayouts[i]);assert.equal(await tiles.count(),i+1);
+  const styles=await tiles.evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect(),img=e.querySelector('img');return {fit:getComputedStyle(img).objectFit,w:r.width,h:r.height,top:r.top,bottom:r.bottom,ratio:Number(img.getAttribute('width'))/Number(img.getAttribute('height'))}}));
+  console.log('Media grid',i+1,labLayouts[i],JSON.stringify(styles));assert(styles.every(x=>x.fit===labFits[i]&&x.w>0&&x.h>0));
+  if(i===1){assert(styles[1].top>=styles[0].bottom-1);assert(styles.every(x=>Math.abs(x.w-x.h*x.ratio)<=1&&x.h<=361),JSON.stringify(styles));}
+ }
  const lastTile=grids.nth(3).locator('.media-tile').last();await lastTile.scrollIntoViewIfNeeded();await lastTile.locator('img').evaluate(img=>img.decode());await lastTile.click();await media.waitForSelector('dialog[open] [data-media-viewer-stage]');const stage=media.locator('[data-media-viewer-stage]');await media.waitForFunction(()=>document.querySelector('[data-media-viewer-stage]').dataset.mediaZoom==='1');
  const fitted=await stage.locator('img').evaluate(el=>el.getBoundingClientRect().width);await media.getByRole('button',{name:'Phóng to',exact:true}).click();assert.equal(await stage.getAttribute('data-media-zoom'),'1.5');assert(Math.abs(await stage.locator('img').evaluate(el=>el.getBoundingClientRect().width)-fitted*1.5)<1);await media.getByRole('button',{name:'Vừa khung',exact:true}).click();assert.equal(await stage.getAttribute('data-media-zoom'),'1');
  // Simulated pointer events: logic only, not a physical iOS touch certification.
