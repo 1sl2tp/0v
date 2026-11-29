@@ -109,7 +109,9 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
     // E4d: same 56 original rows, no synthetic RPC or explicit projector call during resize.
     // The user has to be able to rotate/resize without waiting for another Realtime message.
     const resizeResults=[];
-    await page.locator('#messages').evaluate(t=>{t.dispatchEvent(new WheelEvent('wheel',{deltaY:100000,bubbles:true}));t.scrollTop=t.scrollHeight});
+    await page.waitForFunction(()=>!window.__fixtureC1Scroll.interacting());
+    await page.evaluate(()=>window.__fixtureC1Scroll.jumpToLatest());
+    await page.waitForFunction(()=>{const s=window.__fixtureC1Scroll;return s.following()&&!s.interacting()&&s.edge().max-s.edge().top<=1});
     await settle();
     for(const width of [320,375,390,430,390]){
      const beforeResize=await page.evaluate(()=>({calls:window.fixtureDeltaMedia.limits.length,nodes:[...document.querySelectorAll('#messages > [data-live-message-id]')].map(n=>n.dataset.liveMessageId)}));
@@ -121,7 +123,7 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
       return {viewport:innerWidth,ids:rs.map(n=>n.dataset.liveMessageId),ownership:rs.every(n=>n.parentElement===t&&n.dataset.messageActions==='true'),pairs:lanes.filter(l=>l.count===2).length,maxLane:Math.max(...lanes.map(l=>l.count)),containment,pairError,ratioError,calls:window.fixtureDeltaMedia.limits.length,tailDistance:Math.max(0,t.scrollHeight-t.clientHeight-t.scrollTop),lastRowBottom:rect(rs.at(-1)).bottom,viewportBottom:rect(t).bottom};
      });
      console.log('MEDIA-PARENT-01 C1 E4d resize '+engine+' '+party+' '+width,JSON.stringify({...result,ids:undefined,beforeCalls:beforeResize.calls}));
-     assert.deepEqual(result.ids,beforeResize.nodes);assert(result.ownership&&result.maxLane<=2&&result.containment<=1&&result.pairError<=1&&result.ratioError<=1,JSON.stringify({width,result}));
+     assert.deepEqual(result.ids,beforeResize.nodes);assert(result.ownership&&result.maxLane<=2&&result.containment<=1&&result.pairError<=1&&result.ratioError<=1&&result.tailDistance<=1,JSON.stringify({width,result}));
      resizeResults.push(result);
     }
     console.log('MEDIA-PARENT-01 C1 E4d resize PASS '+engine+' '+party,JSON.stringify(resizeResults.map(x=>({width:x.viewport,pairs:x.pairs,tailDistance:x.tailDistance}))));

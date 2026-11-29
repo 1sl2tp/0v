@@ -1154,7 +1154,15 @@ const MediaController={
 },
  // C1 experimental projection: original message nodes stay direct children; only own these inline properties.
  consecutiveProjection:new WeakMap(),
+ consecutiveWidth:new WeakMap(),
+ observeConsecutiveWidth(thread,ready,interacting,transaction){
+  let timer=0;const schedule=()=>{if(timer)return;timer=setTimeout(run,0)};
+  const run=()=>{timer=0;if(!ready()||document.hidden||!thread.clientWidth||this.consecutiveWidth.get(thread)===thread.clientWidth)return;if(interacting()){timer=setTimeout(run,100);return}transaction(()=>this.projectConsecutiveImages(thread))};
+  const observer=new ResizeObserver(schedule);observer.observe(thread);document.addEventListener('visibilitychange',schedule);
+  return ()=>{observer.disconnect();clearTimeout(timer);document.removeEventListener('visibilitychange',schedule)};
+ },
  projectConsecutiveImages(thread){
+  this.consecutiveWidth.set(thread,thread.clientWidth);
   const previous=this.consecutiveProjection.get(thread);
   if(previous){for(const [node,props] of previous)for(const [key,value,priority] of props)value?node.style.setProperty(key,value,priority):node.style.removeProperty(key);this.consecutiveProjection.delete(thread)}
   if(!matchMedia('(max-width:767px)').matches||!thread.clientWidth)return 0;
@@ -3008,6 +3016,8 @@ function mountLiveChat(root){
  function saveView(){const k=viewKey();if(!k||restoring||navigationPending)return;if(root.dataset.screen==='chat'&&thread.clientHeight&&selected)scrolls[selected]=ScrollController.savedPosition();const saved=scrolls[selected];if(matchMedia('(max-width:767px)').matches&&root.dataset.screen==='contacts'&&list.clientHeight)directoryPosition=ScrollController.captureDirectoryPosition(list);try{sessionStorage.setItem(k,JSON.stringify({screen:root.dataset.screen,contact:selected,scroll:saved?.top??0,bottom:saved?.pinned??true,reading:saved?.reading??null,directoryScroll:matchMedia('(max-width:767px)').matches?(directoryPosition?.top??list.scrollTop):list.scrollTop,directoryAnchor:directoryPosition?.anchor??null}))}catch{}}
  function savedView(){try{const v=JSON.parse(sessionStorage.getItem(viewKey())||'null');return v&&['contacts','chat','crm'].includes(v.screen)?v:null}catch{return null}}
  const search=$live('#search'),list=$live('#contacts'),directory=$live('.directory'),title=$live('#currentName'),thread=$live('#messages'),draft=$live('#draft'),composer=$live('#composer'),send=composer.querySelector('[type=submit]'),frame=$live('.composer-frame'),mediaTrigger=$live('#mediaBtn'),searchToggle=$live('#searchToggle'),empty=$live('#directoryEmpty'),jump=$live('#jumpBottom');
+ // C1 width-only owner: reuse the existing ScrollController transaction, never replace a queued snapshot.
+ if(c1Experimental)MediaController.observeConsecutiveWidth(thread,()=>!!scope&&!!selected&&!root.hidden&&root.dataset.screen==='chat'&&!navigationPending&&!!thread.dataset.liveRoom,()=>ScrollController.interacting(),project=>{const tx=ScrollController.beginProjection('geometry',thread);project();ScrollController.finishProjection(tx,thread)});
  const count=text('caption','','p');count.setAttribute('role','status');count.dataset.liveDirectoryStatus='true';
  const logout=Button.create({kind:'outline',text:'Đăng xuất',onClick:()=>void signout()});
  const refresh=Button.create({kind:'outline',text:'Làm mới danh bạ',onClick:()=>void loadDirectory()});
