@@ -485,8 +485,11 @@ function mediaParentProof(){
    await pg.waitForFunction(()=>{const app=document.querySelector('#app'),v=JSON.parse(sessionStorage.getItem('0v.view.v1:a')||'null');return !app.hidden&&app.dataset.screen==='contacts'&&v?.screen==='contacts'});
    await pg.evaluate(()=>sessionStorage.setItem('fixture-nav-matrix','1'));
    // E0–E3c are counterfactual measurements against unpaired original rows. Explicit baseline, never loosen the 6px assertion.
-   const baselineUrl=new URL(pg.url());baselineUrl.searchParams.set('apicheck','1');baselineUrl.searchParams.set('mediac1','0');
-   await pg.goto(baselineUrl.href,{waitUntil:'domcontentloaded'});console.log('MEDIA-PARENT-01 legacy E0–E3c baseline opt-out '+(webkitTail?'WebKit':'Chromium'));
+   const baselineUrl=new URL(pg.url());baselineUrl.searchParams.set('live','1');baselineUrl.searchParams.set('apicheck','1');baselineUrl.searchParams.set('mediac1','0');
+   await pg.goto(baselineUrl.href,{waitUntil:'domcontentloaded'});
+   await pg.waitForFunction(()=>document.querySelector('#app')?.dataset.liveChat==='true'&&Array.isArray(window.calls));
+   assert.equal(new URL(pg.url()).searchParams.get('live'),'1');assert.equal(new URL(pg.url()).searchParams.get('mediac1'),'0');
+   console.log('MEDIA-PARENT-01 legacy E0–E3c baseline opt-out '+(webkitTail?'WebKit':'Chromium'));
    await pg.locator('#contacts [data-id=b]').waitFor({state:'visible'}).catch(async e=>{console.error('MOBILE-NAV-01 matrix boot diagnostic',JSON.stringify(await pg.evaluate(()=>({screen:document.querySelector('#app')?.dataset.screen,appHidden:document.querySelector('#app')?.hidden,rowHidden:document.querySelector('#contacts [data-id=b]')?.hidden,query:document.querySelector('#search')?.value,saved:JSON.parse(sessionStorage.getItem('0v.view.v1:a')||'null'),calls:window.calls}))));throw e});
    const open=id=>pg.locator('#contacts [data-id='+id+']').click();
    const ready=room=>pg.waitForFunction(room=>{const app=document.querySelector('#app'),m=document.querySelector('#messages');return !app.hidden&&app.dataset.screen==='chat'&&m.dataset.liveRoom===room&&!document.querySelector('#composer').inert&&!!m.querySelector('[data-live-message-id]')},room);
