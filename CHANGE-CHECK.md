@@ -1263,3 +1263,8 @@ User screenshot: preview extends below time; old messages display clock. Source 
 
 ## v13.297 — MOBILE-GLASS-07 / GEO-PWA-FULLSCREEN-01 E0
 Base #336 squash f07b403; exact-head CI 5/5 success, Chromium/WebKit mobile directory PASS, KB4 baseline true. Pages public proof unavailable. Carry prep 9e47149 onto accepted main. Neutral Top only: scoped directory Surface tokens, 1px selection edge, 2px focus and high contrast preserved. Six matched Top palette profiles vs five room profiles, retain 25ms/slow frame/contrast/geometry bounds, fixture checks bottom shell/panel/list ≤1px and padding=safe. Edgecheck reports scrollport bounds and safe inset, no new owner. Native screenshot does not prove viewport mismatch, so no height override. KB4 exact ranges unchanged vs main, no backend/SQL/ledger/cache changes. Index/bill/snapshot same blob b0dc7e71562976df9beb5c317d3a33c2b67cdae3; bill mirror only for existing release gate. CI/Pages/native pending. Rollback v13.296.
+
+
+## v13.298 — GEO-PWA-FULLSCREEN-01 E1 native diagnostic (opt-in)
+- E1 prep 42f275f; isolated exact CSS/JS lab 0349fa1, run 46265749396: Chromium 115/115 (141355212151), WebKit 115/115 (141355212364). Synthetic standalone/viewport 780→844 CSS px; no native E4 claim. v13.297 public proof run 46265020682, main 62eb3a4.
+- Source delta from E1 to release is version-label replacement only; 4 KB locked regions byte-identical to accepted main. Runtime blob 78183cc6aa8a98437bca5761484762eb77a3a808 shared by index, technical bill mirror, and release-v13.298 snapshot; no business logic change, no backend/SQL/cache/ledger. Lab is isolated, full release CI and device still pending. Rollback to v13.297 or close trial to restore A.
