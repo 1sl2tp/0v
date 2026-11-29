@@ -151,7 +151,7 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
     const lateBefore=await page.evaluate(id=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');window.__lateC1Tile=t;return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),url:t.querySelector('img')?.src,downloads:window.fixtureDeltaMedia.downloads}},ids[0]);
     assert(Math.abs(lateBefore.ratio-4/3)<.01,JSON.stringify(lateBefore));
     await inventory(56,'known');
-    const lateAfter=await page.evaluate(id=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),sameTile:t===window.__lateC1Tile,urlSame:t.querySelector('img')?.src===window.__lateC1Tile.querySelector('img')?.src,downloads:window.fixtureDeltaMedia.downloads}},ids[0]);
+    const lateAfter=await page.evaluate(({id,url})=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),sameTile:t===window.__lateC1Tile,urlSame:!!url&&t.querySelector('img')?.src===url,downloads:window.fixtureDeltaMedia.downloads}},{id:ids[0],url:lateBefore.url});
     console.log('MEDIA-PARENT-01 C1 E4f late metadata '+engine+' '+party,JSON.stringify({beforeRatio:lateBefore.ratio,...lateAfter}));
     assert(Math.abs(lateAfter.ratio-.5)<.01&&lateAfter.sameTile&&lateAfter.urlSame,JSON.stringify(lateAfter));
 
