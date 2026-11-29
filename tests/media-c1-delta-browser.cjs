@@ -19,7 +19,7 @@ function fixture(admin,peer,room,ids,party){
   throw Error('unexpected RPC '+name);
  }})};
 }
-module.exports=async function mediaC1DeltaProof(browser,engine){
+module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
  const source=fs.readFileSync('index.html','utf8'),boundary='function appShellActive(){';
  assert.equal(source.split(boundary).length,2);
  const html=source.replace(boundary,'window.__fixtureC1Scroll=ScrollController;\n'+boundary);
@@ -33,7 +33,7 @@ module.exports=async function mediaC1DeltaProof(browser,engine){
    await page.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
    await page.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
    await page.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
-   await page.goto(origin+'?live=1&delta=1&cachecheck=1&apicheck=1');
+   await page.goto(origin+'?live=1&delta=1&cachecheck=1&apicheck=1'+(runtime?'&mediac1=1':''));
    await page.locator('#contacts').getByText('Media Delta fixture',{exact:true}).click();
    await waitIds(ids.slice(-30));
    // Rows can arrive before Main.finishNavigation commits the route and initial tail.
@@ -55,16 +55,17 @@ module.exports=async function mediaC1DeltaProof(browser,engine){
    }catch(error){console.error('MEDIA-PARENT-01 C1 E3d target failure '+engine+' '+party,JSON.stringify(await diagnostic()));throw error}
    console.log('MEDIA-PARENT-01 C1 E3d target ready '+engine+' '+party,JSON.stringify(await diagnostic()));
    // Apply the E3a equal-width candidate to the original direct message nodes and leave active across paging/viewer.
-   const geometry=await page.evaluate(({pair,party})=>{
+   const geometry=await page.evaluate(({pair,party,runtime})=>{
     const t=document.querySelector('#messages'),nodes=pair.map(id=>t.querySelector(':scope > [data-live-message-id="'+id+'"]')),groups=nodes.map(n=>n.querySelector('[data-live-image-group="1"]')),saved=new Map();
     const set=(n,k,v)=>{if(!saved.has(n))saved.set(n,n.getAttribute('style'));n.style.setProperty(k,v,'important')};
     const rect=n=>n.getBoundingClientRect(),w=157,gap=6;
-    nodes.forEach((n,i)=>{set(n,'box-sizing','border-box');set(n,'width',w+'px');set(n,'max-width',w+'px');set(n,'min-width','0px');set(n,'align-self',party==='A'?'flex-start':'flex-end');set(n,'margin-left',party==='A'&&i===1?(w+gap)+'px':'0px');set(n,'margin-right',party==='B'&&i===0?(w+gap)+'px':'0px');set(groups[i],'width',w+'px');set(groups[i],'max-width',w+'px')});
-    const height=Math.max(...nodes.map(n=>rect(n).height));nodes.forEach(n=>set(n,'min-height',height+'px'));set(nodes[1],'margin-top',((parseFloat(getComputedStyle(nodes[1]).marginTop)||0)+rect(nodes[0]).top-rect(nodes[1]).top)+'px');
+    if(!runtime){nodes.forEach((n,i)=>{set(n,'box-sizing','border-box');set(n,'width',w+'px');set(n,'max-width',w+'px');set(n,'min-width','0px');set(n,'align-self',party==='A'?'flex-start':'flex-end');set(n,'margin-left',party==='A'&&i===1?(w+gap)+'px':'0px');set(n,'margin-right',party==='B'&&i===0?(w+gap)+'px':'0px');set(groups[i],'width',w+'px');set(groups[i],'max-width',w+'px')});
+    const height=Math.max(...nodes.map(n=>rect(n).height));nodes.forEach(n=>set(n,'min-height',height+'px'));set(nodes[1],'margin-top',((parseFloat(getComputedStyle(nodes[1]).marginTop)||0)+rect(nodes[0]).top-rect(nodes[1]).top)+'px');}
     const measure=()=>({same:nodes.every((n,i)=>n.isConnected&&n.parentElement===t&&n.dataset.liveMessageId===pair[i]&&n.dataset.messageActions==='true'),pairError:Math.max(Math.abs(rect(nodes[0]).top-rect(nodes[1]).top),Math.abs(rect(nodes[0]).bottom-rect(nodes[1]).bottom),Math.abs(rect(groups[1]).left-rect(groups[0]).right-gap)),widths:groups.map(g=>rect(g).width),active:nodes.every(n=>n.style.width==='157px')});
     window.__fixtureC1Pair={measure,restore:()=>{for(const [n,s] of saved)s===null?n.removeAttribute('style'):n.setAttribute('style',s)}};
     return measure();
-   },{pair,party});
+   },{pair,party,runtime});
+   console.log('MEDIA-PARENT-01 C1 projection source '+engine+' '+party,JSON.stringify({runtime,geometry}));
    assert(geometry.same&&geometry.active&&geometry.pairError<=1,JSON.stringify(geometry));
    await tile.scrollIntoViewIfNeeded();await page.locator('#messages').evaluate(t=>{t.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));t.scrollTop=Math.max(0,t.scrollTop-1)});await settle();
    const before=await report();assert(before.anchor?.id&&!before.position.pinned,JSON.stringify(before));

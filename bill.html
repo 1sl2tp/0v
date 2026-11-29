@@ -1152,6 +1152,35 @@ const MediaController={
  }
  return {floor:round(floor),cap:round(cap),lanes,height:round(lanes.reduce((s,x)=>s+x.height,0)+gap*Math.max(0,lanes.length-1)),pairs:lanes.filter(x=>x.ids.length===2).length};
 },
+ // C1 experimental projection: original message nodes stay direct children; only own these inline properties.
+ consecutiveProjection:new WeakMap(),
+ projectConsecutiveImages(thread){
+  const previous=this.consecutiveProjection.get(thread);
+  if(previous){for(const [node,props] of previous)for(const [key,value,priority] of props)value?node.style.setProperty(key,value,priority):node.style.removeProperty(key);this.consecutiveProjection.delete(thread)}
+  if(!matchMedia('(max-width:767px)').matches||!thread.clientWidth)return 0;
+  const saved=new Map(),set=(node,key,value)=>{if(!saved.has(node))saved.set(node,[]);const props=saved.get(node);if(!props.some(p=>p[0]===key))props.push([key,node.style.getPropertyValue(key),node.style.getPropertyPriority(key)]);node.style.setProperty(key,value,'important')};
+  const css=getComputedStyle(thread),available=thread.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight),cap=Math.min(320,available),gap=6,rect=n=>n.getBoundingClientRect();
+  if(!(cap>gap))return 0;
+  const runs=[];let run=[];const flush=()=>{if(run.length)runs.push(run);run=[]};
+  for(const row of thread.children){
+   const d=row.dataset,parts=[...row.children].filter(n=>!n.matches('[data-ui-slot~="meta"]')),group=parts.length===1&&parts[0].matches('[data-live-image-group="1"][data-live-fixed-image="true"]:not([data-live-fixed-bill])')?parts[0]:null,tile=group?.querySelector('.media-tile');
+   if(!d.liveMessageId||d.contentKind!=='media'||d.livePending||d.liveBillMessage||d.liveCallback==='true'||!tile||!['A','B'].includes(d.contentParty)){flush();continue}
+   if(run.length&&(d.messageRhythm!=='run'||run.at(-1).party!==d.contentParty)){flush()}
+   const r=rect(row),g=rect(group),ratio=parseFloat(tile.style.getPropertyValue('--ratio'));
+   if(!(r.height>0&&g.width>0&&g.height>0&&ratio>0)){flush();continue}
+   run.push({id:d.liveMessageId,party:d.contentParty,rhythm:d.messageRhythm,rowWidth:r.width,rowHeight:r.height,mediaWidth:g.width,mediaHeight:g.height,ratio,row,group});
+  }flush();let pairs=0;
+  try{for(const metrics of runs){
+   const plan=this.planConsecutiveImages(metrics,available,{width:cap},gap),byId=new Map(metrics.map(m=>[m.id,m]));
+   for(const lane of plan.lanes.filter(l=>l.ids.length===2)){
+    const pair=lane.ids.map(id=>byId.get(id)),party=pair[0].party;
+    pair.forEach(({row,group},i)=>{const w=lane.widths[i];set(row,'box-sizing','border-box');set(row,'width',w+'px');set(row,'max-width',w+'px');set(row,'min-width','0px');set(row,'align-self',party==='A'?'flex-start':'flex-end');set(row,'margin-left',party==='A'&&i===1?(lane.widths[0]+gap)+'px':'0px');set(row,'margin-right',party==='B'&&i===0?(lane.widths[1]+gap)+'px':'0px');set(group,'width',w+'px');set(group,'max-width',w+'px')});
+    const height=Math.max(...pair.map(m=>rect(m.row).height));for(const m of pair)set(m.row,'min-height',height+'px');
+    const second=pair[1].row,margin=parseFloat(getComputedStyle(second).marginTop)||0;set(second,'margin-top',(margin+rect(pair[0].row).top-rect(second).top)+'px');pairs++;
+   }
+  }}catch(error){for(const [node,props] of saved)for(const [key,value,priority] of props)value?node.style.setProperty(key,value,priority):node.style.removeProperty(key);throw error}
+  if(saved.size)this.consecutiveProjection.set(thread,saved);return pairs
+ },
  imageGroupOwners:new WeakMap(),
  retainViewerSources(sources){const owners=new Set(sources.map(source=>this.imageGroupOwners.get(source.closest('[data-live-image-group]'))).filter(Boolean)),releases=[...owners].map(owner=>owner.pin());let released=false;return ()=>{if(released)return;released=true;for(const release of releases)release()}},
  normalizeMime(value){const mime=String(value||'').toLowerCase().split(';')[0].trim();return mime==='image/jpg'||mime==='image/pjpeg'?'image/jpeg':mime},
@@ -2929,6 +2958,7 @@ const LiveAuthAPI=Object.freeze({
 // Independent live admin UI.
 function mountLiveChat(root){
  root.dataset.liveChat="true";
+ const c1Experimental=layoutParams.get('mediac1')==='1'&&layoutParams.get('apicheck')==='1';
  const standaloneBills=location.pathname.endsWith('/bill.html')||new URLSearchParams(location.search).get('view')==='bills';
  if(standaloneBills){root.dataset.billWorkspace='standalone';document.title='Rà soát Bill · v13.295';}
  const endpoint='https://vtqhbhrkdxirqeqkgylo.supabase.co',publicKey='sb_publishable_3ms4nAPXQwBN18Zo2yNoIg_d4WrHu04';
@@ -3484,7 +3514,7 @@ function mountLiveChat(root){
   if(preserve&&PopupController.active?.open&&PopupController.active.dataset.callbackDialog==='true'){liveSyncDirty=true;return}
   const {assets,mediaKnown}=snapshot,local=pending.get(row.id),msgs=LiveChatSnapshotPolicy.mergeConfirmed(snapshot.msgs,[...(liveConfirmed.get(row.conversationId)?.values()||[]),...(local?.message?[local.message]:[])]),projection=preserve?ScrollController.beginProjection(event,thread):null,follow=!!projection?.follow;
   // Existing media inventory / receipt changes are real layout changes. Do not commit them during native motion.
-  if(preserve){const byMessage=new Map();for(const asset of assets){const list=byMessage.get(asset.message_id)||[];list.push(asset);byMessage.set(asset.message_id,list)}const structural=event==='history'||[...thread.querySelectorAll(':scope > [data-live-message-id]')].some(node=>node.dataset.liveMediaSignature!==undefined&&(node.dataset.liveMediaSignature!==LiveChatSnapshotPolicy.mediaSignature(byMessage.get(node.dataset.liveMessageId)||[])||node.dataset.liveCallback!==String(LiveChatSnapshotPolicy.callbackIds(snapshot).includes(node.dataset.liveMessageId))));const epoch=navigationEpoch,seq=snapshotRead;if(ScrollController.deferProjection(structural,()=>renderLiveSnapshot(snapshot,row,owner,n,{preserve,event}),()=>scope===owner&&choice===n&&selected===row.id&&snapshotRead===seq&&navigationEpoch===epoch))return}
+  if(preserve){const byMessage=new Map();for(const asset of assets){const list=byMessage.get(asset.message_id)||[];list.push(asset);byMessage.set(asset.message_id,list)}const structural=c1Experimental||event==='history'||[...thread.querySelectorAll(':scope > [data-live-message-id]')].some(node=>node.dataset.liveMediaSignature!==undefined&&(node.dataset.liveMediaSignature!==LiveChatSnapshotPolicy.mediaSignature(byMessage.get(node.dataset.liveMessageId)||[])||node.dataset.liveCallback!==String(LiveChatSnapshotPolicy.callbackIds(snapshot).includes(node.dataset.liveMessageId))));const epoch=navigationEpoch,seq=snapshotRead;if(ScrollController.deferProjection(structural,()=>renderLiveSnapshot(snapshot,row,owner,n,{preserve,event}),()=>scope===owner&&choice===n&&selected===row.id&&snapshotRead===seq&&navigationEpoch===epoch))return}
   setRoomMetadata(snapshot,owner,n);
   let day='';const wanted=[];const ds=deltaStates.get(row.conversationId);if(deltaEnabled&&ds&&ds.available>ds.limit){const more=thread.querySelector(':scope > [data-delta-more]')||Button.create({kind:'text',text:'Xem thêm tin cũ'});more.dataset.deltaMore='true';more.onclick=()=>void loadOlderDelta(row,owner,n,more);wanted.push(more)}const existing=new Map([...thread.querySelectorAll('[data-live-message-id]')].map(node=>[node.dataset.liveMessageId,node])),days=new Map([...thread.querySelectorAll('[data-live-snapshot-day]')].map(node=>[node.dataset.liveSnapshotDay,node]));for(const msg of msgs){const date=new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}).format(msg.date);if(day!==date){day=date;const header=days.get(day)||View.text({role:'caption',name:'day',text:day});header.dataset.liveSnapshotDay=day;wanted.push(header)}const parts=assets.filter(x=>x.message_id===msg.id);const known=LiveChatSnapshotPolicy.knowsMedia(snapshot,msg.id),fallback=parts.length?'':known?'Nội dung trống hoặc tệp không còn khả dụng':'Chưa xác minh được tệp đính kèm';const callback=!msg.mine&&msg.text==='Cuộc gọi nhỡ'&&LiveChatSnapshotPolicy.callbackIds(snapshot).includes(msg.id),peerRead=msg.mine&&row.peerReadAt>0&&!msg.localAck&&msg.date<=row.peerReadAt,shownTime=msg.time+(peerRead?' · Đã đọc':''),signature=LiveChatSnapshotPolicy.signature({...msg,time:shownTime},parts,msg.text||parts.length?true:known)+(callback?'|callback':''),previous=existing.get(msg.id);if(previous?.dataset.liveSignature===signature){wanted.push(previous);continue}const node=Message.create({text:msg.text||fallback,time:shownTime,mine:msg.mine,day:date,attachments:parts,known});node.dataset.liveSignature=signature;node.dataset.liveMediaSignature=LiveChatSnapshotPolicy.mediaSignature(parts);node.dataset.liveCallback=String(!!callback);node.dataset.liveIncoming=String(!msg.mine);node.dataset.liveCreatedAt=String(msg.date);if(msg.id.startsWith('pending:'))node.dataset.livePending='true';node.dataset.liveMessageId=msg.id;Message.bindActions(node,msg,row.conversationId,()=>scope===owner&&choice===n&&selected===row.id&&root.dataset.screen==='chat'&&!root.hidden&&!navigationPending&&thread.dataset.liveRoom===row.conversationId);node.dataset.liveContent=Message.describe(msg,parts,known).kind;node.dataset.contentKind=node.dataset.liveContent;if(callback){const action=Button.create({kind:'text',text:'Gọi lại',onClick:()=>openCallback(row,owner,n,msg)});action.dataset.callbackAction='true';const body=node.querySelector(':scope > [data-ui-slot~="bubble"]');const card=Layout.slot({name:'callback-card',children:[...(body?[body]:[]),action]});node.insertBefore(card,node.lastElementChild)}const reusable=new Map([...(previous?.querySelectorAll('[data-live-media-key]')||[])].map(el=>[el.dataset.liveMediaKey,el]));for(const part of liveMediaGroups(parts)){const group=part.images||[part.asset],key=MediaController.liveAssetKey(group,!!part.receipt),old=reusable.get(key);const media=old||(part.receipt||part.images?mediaImageGroup(group,owner,n,!!part.receipt):mediaPart(part.asset,owner,n));const priorBill=old?.closest('[data-live-bill-pair]'),expanded=!!priorBill?.querySelector('details.bill-extra[open]');const content=part.receipt?BillReceiptProjection.render(part.receipt,media):media;if(expanded&&part.receipt){const extra=content.querySelector('details.bill-extra');if(extra)extra.open=true}if(part.receipt)node.dataset.liveBillMessage='true';node.insertBefore(content,node.lastElementChild)}wanted.push(node)}
   if(!msgs.length)wanted.push(text('caption','Chưa có tin nhắn','p'));
@@ -3492,7 +3522,7 @@ function mountLiveChat(root){
   const previousOrder=[...thread.children],changed=previousOrder.length!==wanted.length||wanted.some((node,i)=>node!==previousOrder[i]);
   const wantedSet=new Set(wanted);for(const node of previousOrder)if(!wantedSet.has(node))node.remove();
   let cursor=thread.firstElementChild;for(const node of wanted){if(node!==cursor)thread.insertBefore(node,cursor);cursor=node.nextElementSibling}
-  if(changed){for(let i=0;i<wanted.length;i++)if(wanted[i].dataset.liveMessageId)Message.flow(wanted[i-1],wanted[i]);ScrollController.observeContent()}else if(!ScrollController.tailObserver)ScrollController.observeContent();const latest=Message.latest(msgs);Message.markLatest(thread,wanted.find(x=>x.dataset.liveMessageId===latest?.id)||null);publishLatest(row,latest,assets,LiveChatSnapshotPolicy.knowsMedia(snapshot,latest?.id),!!latest?.localAck);
+  if(changed){for(let i=0;i<wanted.length;i++)if(wanted[i].dataset.liveMessageId)Message.flow(wanted[i-1],wanted[i]);if(c1Experimental)MediaController.projectConsecutiveImages(thread);ScrollController.observeContent()}else if(!ScrollController.tailObserver)ScrollController.observeContent();const latest=Message.latest(msgs);Message.markLatest(thread,wanted.find(x=>x.dataset.liveMessageId===latest?.id)||null);publishLatest(row,latest,assets,LiveChatSnapshotPolicy.knowsMedia(snapshot,latest?.id),!!latest?.localAck);
   if(preserve&&changed)ScrollController.finishProjection(projection,thread);
  }
  async function fetchLiveSnapshot(row,owner,n){
