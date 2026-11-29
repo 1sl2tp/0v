@@ -22,7 +22,7 @@ function fixture(admin,peer,room,ids,party){
 module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
  const source=fs.readFileSync('index.html','utf8'),boundary='function appShellActive(){';
  assert.equal(source.split(boundary).length,2);
- const html=source.replace(boundary,'window.__fixtureC1Scroll=ScrollController;\n'+boundary);
+ const html=source.replace(boundary,'window.__fixtureC1Scroll=ScrollController;window.__fixtureC1Native=()=>mountScrollS4();\n'+boundary);
  for(const party of ['A','B']){
   const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   console.log('MEDIA-PARENT-01 C1 E5 default regression '+engine+' '+party+' '+(runtime?'normal URL':'diagnostic baseline opt-out'));
@@ -159,6 +159,11 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
     const lateOffset=await page.evaluate(id=>{const t=document.querySelector('#messages'),n=t.querySelector('[data-live-message-id="'+id+'"]');return n?n.getBoundingClientRect().top-t.getBoundingClientRect().top:null},lateAnchor.id),lateDrift=lateOffset===null?null:Math.abs(lateOffset-lateAnchor.offset);
     console.log('MEDIA-PARENT-01 C1 E4f late metadata '+engine+' '+party,JSON.stringify({beforeRatio:lateBefore.ratio,beforeDownloads:lateBefore.downloads,...lateAfter,drift:lateDrift}));
     assert(Math.abs(lateAfter.ratio-.5)<.01&&lateAfter.sameTile&&lateAfter.urlSame&&lateAfter.downloads===lateBefore.downloads&&lateDrift!==null&&lateDrift<=1,JSON.stringify({lateAfter,lateDrift}));
+    // Exercise the native checkpoint tool on the real owner, with no content export and no automatic native acceptance.
+    const native=await page.evaluate(()=>{const api=window.__fixtureC1Native();const before=api.c1Begin(),report=api.c1Finish(),f5=api.c1AfterReload();api.dispose();return {before,report,f5}});
+    assert(native.before&&native.report?.status==='MEASURED_NOT_ACCEPTED'&&native.report.after.c1Enabled&&native.report.checks.ids&&native.report.checks.ownership&&native.report.comparableReady>0&&native.report.sameURL===native.report.comparableReady&&native.report.sameTile===native.report.comparableReady&&!native.report.changed&&native.report.downloadDelta===0&&native.f5?.status==='F5_CHECKPOINT_ONLY',JSON.stringify(native));
+    assert(!JSON.stringify(native).includes('blob:')&&!JSON.stringify(native).includes(ids[0]));
+    console.log('MEDIA-PARENT-01 C1 native checkpoint tool '+engine+' '+party,JSON.stringify(native));
 
 
    }
