@@ -44,16 +44,16 @@ jobs:
           tar -czf "${RUNNER_TEMP}/0v-pages-measure.tar.gz" -C "$PACKAGE_DIR" .
           wc -c "${RUNNER_TEMP}/0v-pages-measure.tar.gz"
       - name: Check publication source is still current main
-        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run' || github.event_name == 'push')
         run: |
           test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
       - name: Upload lightweight Pages artifact
-        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+        if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run' || github.event_name == 'push')
         uses: actions/upload-pages-artifact@v3
         with:
           path: ${{ env.PACKAGE_DIR }}
   deploy:
-    if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')
+    if: inputs.deploy == true && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run' || github.event_name == 'push')
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10

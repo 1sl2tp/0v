@@ -2185,3 +2185,11 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 
 ### MEDIA-PARENT-01 C1 E4a — planner ownership preparation (v13.295 candidate)
 - Transfer the exact E2 deterministic ratio planner into MediaController.planConsecutiveImages. E2/E3a/E3c browser tests now call that actual owner, not a duplicate test-side algorithm. No production DOM projection or scroll writer yet; E3d remains an inline fixture. Keep original message IDs, bill/file/text/day boundaries and protected keyboard ranges. Reconcile after #332 release, require exact-head CI and independently test actual runtime projection before enabling. v13.295 is preparation only, not a release.
+
+
+### MEDIA-PARENT-01 C1 E4b — experimental runtime projection
+- Opt-in only when apicheck=1 and mediac1=1. MediaController projects eligible consecutive single-image rows without reparenting. It restores only owned inline properties, measures original geometry, uses the ratio planner, and runs inside existing renderLiveSnapshot/ScrollController projection transaction. Structural refresh is deferred during motion. E3d now also runs against the actual owner projection with no fixture inline styles. Resize, late metadata and full runtime 1–56 matrix remain pending; default runtime unchanged. Do not release or enable until exact-head CI and all lifecycle gates pass.
+
+
+### MEDIA-PARENT-01 C1 E4c — actual runtime inventory fixture
+- Extend existing opt-in delta browser fixture, after its 30→50→56 and active-viewer gate, to exercise all counts 1–56 through intercepted Realtime callbacks and authoritative delta inventory. Assert exact chronological IDs, direct row/action ownership, expected pairs, containment, tile ratio, pair/lane gap and latest physical bottom ≤1px. Chromium/WebKit × A/B at 390 CSS px; no fixture layout styles in runtime path. No additional production code, no change to protected ranges or release policy; CI not yet observed. Native E4, resize, late metadata and anchor changes on odd prepend remain separate open gates.

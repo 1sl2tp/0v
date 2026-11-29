@@ -1,0 +1,144 @@
+name: Recover verified Pages v13.294
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/pages-recovery-294.yml', '.github/workflows/pages-package.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages-recovery-294.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages-recovery-294-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      pages: read
+    outputs:
+      mode: ${{ steps.proof.outputs.mode }}
+      source_sha: ${{ steps.proof.outputs.source_sha }}
+      public_ok: ${{ steps.proof.outputs.public_ok }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify original accepted release and inspect public Pages
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, hashlib, urllib.request, time, os, subprocess
+          repo='1sl2tp/0v'
+          accepted='31b2b77dfc87eb0926999e17a2e493e177cc0b52'
+          head='a7f27cb430fda667873d401862d958b2f1fd6377'
+          expected={'version':'v13.294','entry':'index.html','billEntry':'bill.html','snapshot':'release-v13.294.html','keyboardProbe':'keyboard-probe-v13.25.html','gitBlobSha':'17ef989d1e3b038bb1b20e4c193b6057ac897191'}
+          def api(path):
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'0v-pages-recovery'})
+              with urllib.request.urlopen(req,timeout=20) as r: return json.load(r)
+          def blob(data): return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+          def git(*args): return subprocess.check_output(['git',*args]).strip().decode()
+          assert json.load(open('version.json'))==expected,'not the accepted release manifest'
+          for path in (expected['entry'],expected['billEntry'],expected['snapshot']):
+              assert blob(open(path,'rb').read())==expected['gitBlobSha'],path
+          assert open(expected['keyboardProbe'],'rb').read()
+          subprocess.check_call(['git','merge-base','--is-ancestor',accepted,'HEAD'])
+          pr=api('/pulls/332')
+          assert pr['merged'] and pr['merge_commit_sha']==accepted and pr['head']['sha']==head
+          runs={46217644871:'SCROLL-01 S6 single tail writer',46217644882:'Bank database fixture',46217644846:'CACHE-LIFECYCLE-01 delta policy candidate',46217644849:'Focused bill evidence cache',46217644841:'API application check'}
+          for rid,name in runs.items():
+              run=api('/actions/runs/'+str(rid))
+              assert run['head_sha']==head and run['name']==name and run['conclusion']=='success',rid
+          print('ACCEPTED ORIGINAL 5/5',head)
+          source=git('rev-parse','HEAD')
+          if os.environ['GITHUB_EVENT_NAME']!='pull_request':
+              assert os.environ['GITHUB_REF']=='refs/heads/main'
+              assert api('/git/ref/heads/main')['object']['sha']==source,'main moved'
+          pages=api('/pages')
+          mode=pages.get('build_type')
+          assert mode in ('legacy','workflow'),'unknown Pages source'
+          if mode=='legacy':
+              assert pages.get('source',{}).get('branch')=='main' and pages.get('source',{}).get('path')=='/','unexpected legacy source'
+          print('PAGES MODE',mode,'STATUS',pages.get('status'))
+          def read(path):
+              req=urllib.request.Request('https://1sl2tp.github.io/0v/'+path+'?_proof='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':'0v-pages-recovery'})
+              with urllib.request.urlopen(req,timeout=15) as r: return r.read()
+          public_ok=False
+          try:
+              public=json.loads(read('version.json'))
+              print('PUBLIC VERSION',public.get('version'))
+              assert public==expected,'manifest differs'
+              for path in (expected['entry'],expected['billEntry'],expected['snapshot']):
+                  assert blob(read(path))==expected['gitBlobSha'],path
+              assert read(expected['keyboardProbe'])
+              public_ok=True
+              print('PUBLIC VERIFIED',expected['version'],expected['gitBlobSha'])
+          except Exception as exc:
+              print('PUBLIC PROOF NOT YET VALID',repr(exc))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('mode='+mode,file=f)
+              print('source_sha='+source,file=f)
+              print('public_ok='+str(public_ok).lower(),file=f)
+          PY
+  recover-package:
+    needs: inspect
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.inspect.outputs.mode == 'workflow' && needs.inspect.outputs.public_ok == 'false'
+    uses: ./.github/workflows/pages-package.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      deploy: true
+      source_sha: ${{ needs.inspect.outputs.source_sha }}
+  recover-legacy:
+    needs: inspect
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.inspect.outputs.mode == 'legacy' && needs.inspect.outputs.public_ok == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.inspect.outputs.source_sha }}
+      - name: Request legacy build of current main and verify HTTP bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.inspect.outputs.source_sha }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,hashlib,time
+          def api(path,method='GET'):
+              req=urllib.request.Request('https://api.github.com/repos/1sl2tp/0v'+path,method=method,data=b'{}' if method=='POST' else None,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'0v-pages-recovery'})
+              with urllib.request.urlopen(req,timeout=30) as r: return json.load(r)
+          assert api('/git/ref/heads/main')['object']['sha']==os.environ['SOURCE_SHA'],'main moved'
+          p=api('/pages')
+          assert p['build_type']=='legacy' and p['source']['branch']=='main' and p['source']['path']=='/'
+          print('BUILD REQUEST',api('/pages/builds','POST').get('status'))
+          expected=json.load(open('version.json'))
+          def read(path):
+              req=urllib.request.Request('https://1sl2tp.github.io/0v/'+path+'?_proof='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':'0v-pages-recovery'})
+              with urllib.request.urlopen(req,timeout=12) as r: return r.read()
+          def blob(data): return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+          for i in range(36):
+              try:
+                  assert json.loads(read('version.json'))==expected
+                  for path in (expected['entry'],expected['billEntry'],expected['snapshot']):
+                      assert blob(read(path))==expected['gitBlobSha'],path
+                  assert read(expected['keyboardProbe'])
+                  print('PUBLIC VERIFIED',expected['version'],expected['gitBlobSha'])
+                  break
+              except Exception as exc:
+                  print('Public check pending',repr(exc))
+                  if i==35: raise
+                  time.sleep(8)
+          PY
