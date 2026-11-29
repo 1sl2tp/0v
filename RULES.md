@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.293)
+## 00. Chỉ mục rule đang có hiệu lực (v13.294)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2175,3 +2175,9 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 - Stage package from committed bytes, compare index/bill/current snapshot against manifest Git blob, preserve newest three executable releases plus v13.33/v13.258 diagnostic dependencies. Remaining 263 historical release URLs become labelled nonexecuting archive notices pointing to exact Git source. No historical Git blobs deleted. Rollback by restoring previous Pages main/root source or validated release procedure; public historical URL behavior changes only after migration.
 - Package CI 9a81b13: 6,709,275 bytes vs 182,654,872 bytes (96.33% raw reduction); compressed 1,802,057 bytes. Actual upload/deploy and public verification pending. Package limit 12 MiB.
 - Existing trusted auto-release gate keeps branch/author/version/head/base/file-scope checks. Read configured Pages build_type before merge; legacy path unchanged, workflow path calls the same lightweight package workflow with exact merge SHA and main freshness checks. No auto-release allowlist expansion, no additional merge authority. Manual main-only workflow_dispatch remains bootstrap path. Unknown Pages mode fails closed. Integration candidate still needs CI and real Pages source transition/public proof; no E3/E4 claim.
+
+
+### MEDIA-PARENT-01 C1 E3d / SCROLL-01 — v13.294 candidate
+- History prepend is a structural projection. While manual motion is active, use the existing ScrollController defer/finish transaction; preserve reading ID and offset, never add a second scroll writer. Keep the four protected keyboard ranges byte-identical. Evidence: d2ea826 job 141178523666, 30→50 rows, reading ID …030→…010 at unchanged scrollTop 1099, offset 43px; active pair geometry 0px drift. Candidate fd68851 requires Chromium/WebKit proof for moving/idle paging and active viewer before release; no change to financial logic or SQL.
+
+- E3d 4e0376e, run 46211709301 job 141186670272 SUCCESS: Chromium/WebKit A/B, 12/12 anchor/viewer observations, max drift 0px, same reading ID and viewer IDs, pair 157/157px. KB baseline true. Reconcile main #329 without changing package workflow or release policy; exact-head CI and Pages proof pending. C1 layout remains fixture-only, runtime integration separate.
