@@ -1318,3 +1318,9 @@ Add own-recipient read-only API with active AAL2 admin gate; no browser writes o
 
 
 MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static sharedPicker and version false, keyboardBaseline true. Restore explicit native picker captured-session guard before shared ingest; update active RULES index to candidate v13.300. No audit change, KB4 unchanged; new exact-head CI required. Snapshot F5 failure remains independent.
+
+
+### MEDIA-DRAFT-02 / SNAPSHOT-01 follow-up — evidence from 71d4574
+- API job 141521750764: audit including KB4 and version passes, Chromium picker/drop/paste passes; WebKit first picker preview times out before drop/paste. Add intercepted HTML diagnostics for actual picker change, context, type and decode; retain original assertions and timeout. No speculative runtime edit.
+- SNAPSHOT job 141521751254: F5 expected zero downloads, actual one. Standalone extracted cache fixture predates P4 and lacks sending/navigationPending/liveSyncBusy/liveSyncDirty bindings; supply idle fixture values, wait for committed write before reload, populate 86 images in groups of 16 within current 32-job bound. Keep all original F5/revision/denial/account-isolation/86-image assertions. This is fixture alignment, not proof of production bug or cache success. New CI required.
+- PR #298 576e446 API WebKit popup slow 8/24 vs max 6/24, Bank PASS; retry exact job 141518835535 with no threshold or code change. No production send, SQL, grants, finance or keyboard edits.
