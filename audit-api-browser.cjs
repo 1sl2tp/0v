@@ -751,6 +751,55 @@ function mediaParentProof(){
         assert(rendered.restored&&rendered.restoredAnchorDrift!==null&&rendered.restoredAnchorDrift<=1,JSON.stringify(rendered));
         for(const c of rendered.cases){assert.deepEqual(c.ids,proof.metrics.slice(0,c.count).map(m=>m.id));assert(c.owners&&c.actual<=c.baseline+1&&c.maxPairError<=1&&c.maxLaneGapError<=1&&c.physicalLatestGap<=1&&c.anchorDrift!==null&&c.anchorDrift<=1&&c.scrollDrift<=1,JSON.stringify(c))}
 
+        // C1 E3b: real RPC fixture mutations after restoring candidate styles.
+        // This is a lifecycle baseline, not a claim that the candidate survives live mutations.
+        const original=await pg.evaluate(()=>({incoming:window.fixtureIncoming,assets:window.fixturePressureAssets}));
+        const ids=proof.metrics.map(m=>m.id),target=ids[1],boundary=ids[3];
+        const states=[];
+        const change=async kind=>{
+         const expected=kind==='delete'?ids.filter(id=>id!==target):ids;
+         await pg.evaluate(({original,target,boundary,kind})=>{
+          let incoming=original.incoming,assets=original.assets;
+          if(kind==='delete'){incoming=incoming.filter(m=>m.id!==target);assets=assets.filter(a=>a.message_id!==target)}
+          if(kind==='late-metadata'){assets=assets.map(a=>a.message_id===target?{...a,width_px:32,height_px:64,storage_key:'fixture/image.png'}:a)}
+          if(kind==='text-boundary'){incoming=incoming.map(m=>m.id===boundary?{...m,body:'C1 synthetic text boundary'}:m);assets=assets.filter(a=>a.message_id!==boundary)}
+          window.fixtureIncoming=incoming;window.fixturePressureAssets=assets;window.fixtureRealtime({eventType:'UPDATE'});
+         },{original,target,boundary,kind});
+         await pg.waitForFunction(({prefix,party,expected,kind,target,boundary})=>{
+          const rows=[...document.querySelectorAll('#messages > [data-live-message-id]')].filter(n=>n.dataset.liveMessageId.startsWith(prefix+party+'-'));
+          if(rows.map(n=>n.dataset.liveMessageId).join('|')!==expected.join('|'))return false;
+          const targetRow=rows.find(n=>n.dataset.liveMessageId===target),boundaryRow=rows.find(n=>n.dataset.liveMessageId===boundary);
+          if(kind==='late-metadata'&&targetRow?.querySelector('[data-live-single-profile]')?.dataset.liveSingleProfile!=='portrait')return false;
+          if(kind==='restore'&&targetRow?.querySelector('[data-live-single-profile]')?.dataset.liveSingleProfile!=='landscape')return false;
+          if(kind==='text-boundary'&&(boundaryRow?.dataset.contentKind!=='text'||boundaryRow.querySelector('[data-live-image-group="1"]')))return false;
+          if(kind==='restore'&&!boundaryRow?.querySelector('[data-live-image-group="1"]'))return false;
+          return true;
+         },{prefix,party,expected,kind,target,boundary},{timeout:30000});await frames();
+         const result=await pg.evaluate(({prefix,party,kind,anchor})=>{
+          const t=document.querySelector('#messages'),rows=[...t.children].filter(n=>n.dataset.liveMessageId?.startsWith(prefix+party+'-'));
+          const rect=n=>n.getBoundingClientRect(),overlap=Math.max(0,...rows.slice(1).map((n,i)=>rect(rows[i]).bottom-rect(n).top));
+          const anchorState=window.__fixtureScrollState().saved.reading;
+          const groups=[];let group=[];
+          for(const n of rows){
+           const g=n.querySelector('[data-live-image-group="1"]'),single=g&&g.querySelectorAll('.media-tile').length===1&&n.querySelector('[data-live-single-profile]');
+           if(!single||n.dataset.messageRhythm!=='run'){if(group.length)groups.push(group);group=[]}
+           if(single)group.push(n.dataset.liveMessageId);
+          }
+          if(group.length)groups.push(group);
+          return {kind,ids:rows.map(n=>n.dataset.liveMessageId),owners:rows.every(n=>n.parentElement===t&&n.dataset.messageActions==='true'&&n.dataset.contentParty===party),overlap,groups,anchorId:anchorState?.id,anchorDrift:anchorState?.id===anchor.id?Math.abs(anchorState.offset-anchor.offset):null};
+         },{prefix,party,kind,anchor});
+         console.log('MEDIA-PARENT-01 C1 E3b lifecycle '+engine+' '+width+' '+party+' '+kind,JSON.stringify(result));
+         assert.deepEqual(result.ids,expected);
+         assert(result.owners&&result.overlap<=1&&result.anchorId===anchor.id&&result.anchorDrift!==null&&result.anchorDrift<=1,JSON.stringify(result));
+         if(kind==='text-boundary')assert(!result.groups.flat().includes(boundary)&&result.groups.length>=2,JSON.stringify(result));
+         if(kind==='restore')assert.deepEqual(result.groups.flat(),ids);
+         states.push(result);
+        };
+        try{for(const kind of ['delete','restore','late-metadata','restore','text-boundary','restore'])await change(kind)}
+        finally{await pg.evaluate(original=>{window.fixtureIncoming=original.incoming;window.fixturePressureAssets=original.assets;window.fixtureRealtime({eventType:'UPDATE'})},original)}
+        assert.equal(states.length,6);
+
+
        }
       }finally{
        await pg.evaluate(prior=>{window.fixtureIncoming=prior.incoming;window.fixturePressureAssets=prior.assets;window.fixtureRealtime({eventType:'UPDATE'})},prior);
