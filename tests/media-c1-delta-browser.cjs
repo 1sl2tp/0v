@@ -7,12 +7,12 @@ function fixture(admin,peer,room,ids,party){
  const at=i=>new Date(Date.UTC(2026,10,27,2,0,i)).toISOString();
  const messages=ids.map((id,i)=>({id,conversation_id:room,sender_account_id:party==='A'?peer:admin,created_at:at(i),body:''}));
  const assets=ids.map((id,i)=>({id:'50000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),message_id:id,kind:'image',mime_type:'image/png',storage_key:'fixture/image'+i+'.png',width_px:i%2?64:32,height_px:i%2?32:64,sort_index:0}));
- const f=window.fixtureDeltaMedia={limits:[],legacy:0,downloads:0,count:messages.length};
- const section=(rows,known={})=>{const entries=rows.map(row=>({id:row.id,row,rev:row.id.replace(/-/g,'').padStart(64,'0')}));return {revisions:Object.fromEntries(entries.map(x=>[x.id,x.rev])),upserts:entries.filter(x=>known[x.id]!==x.rev)}};
+ const f=window.fixtureDeltaMedia={limits:[],legacy:0,downloads:0,count:messages.length,metaMode:'original'};
+ const section=(rows,known={})=>{const entries=rows.map(row=>({id:row.id,row,rev:row.id.replace(/-/g,'').padStart(63,'0')+(row.id===assets[0].id&&f.metaMode!=='original'?(f.metaMode==='missing'?'1':'2'):'0')}));return {revisions:Object.fromEntries(entries.map(x=>[x.id,x.rev])),upserts:entries.filter(x=>known[x.id]!==x.rev)}};
  window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin}}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(_type,_filter,callback){f.wake=callback;return this},subscribe(){return this}}},removeChannel(){},storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {async info(key){if(!assets.some(a=>a.storage_key===key))throw Error('wrong key');return {data:{metadata:{eTag:'fixture-'+key}}}},async download(key){const a=assets.find(x=>x.storage_key===key);if(!a)throw Error('wrong key');f.downloads++;const c=document.createElement('canvas');c.width=a.width_px;c.height=a.height_px;c.getContext('2d').fillRect(0,0,c.width,c.height);return {data:await new Promise(resolve=>c.toBlob(resolve,'image/png'))}}}}},async rpc(name,args){
   if(name==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
   if(name==='v0_admin_read'){if(args.p_kind==='session')return {data:{account_id:admin,role:'admin'}};if(args.p_kind==='directory')return {data:{account_id:admin,contacts:[{id:peer,display_name:'Media Delta fixture',conversation_id:room,contact_group:'other',preview_text:'Ảnh',latest_at:at(55),unread_count:0}]}};if(args.p_kind==='thread'){f.legacy++;throw Error('legacy thread forbidden in delta proof')}}
-  if(name==='v0_admin_thread_delta'){if(args.p_conversation_id!==room)throw Error('wrong room');const limit=args.p_limit,visible=messages.slice(-f.count).slice(-limit),set=new Set(visible.map(m=>m.id));f.limits.push(limit);return {data:{account_id:admin,room,limit,available:f.count,messages:section(visible,args.p_known_messages),assets:section(assets.filter(a=>set.has(a.message_id)),args.p_known_assets)}}}
+  if(name==='v0_admin_thread_delta'){if(args.p_conversation_id!==room)throw Error('wrong room');const limit=args.p_limit,visible=messages.slice(-f.count).slice(-limit),set=new Set(visible.map(m=>m.id));f.limits.push(limit);return {data:{account_id:admin,room,limit,available:f.count,messages:section(visible,args.p_known_messages),assets:section(assets.filter(a=>set.has(a.message_id)).map(a=>a.id===assets[0].id&&f.metaMode==='missing'?{...a,width_px:null,height_px:null}:a),args.p_known_assets)}}}
   if(name==='v0_admin_media_revisions')return {data:{account_id:admin,room,revisions:args.p_keys.filter(k=>assets.some(a=>a.storage_key===k)).map(path=>({path,etag:'fixture-'+path,version:''}))}};
   if(name==='v0_admin_media')return {data:{account_id:admin,assets}};
   if(name==='v0_admin_mark_seen')return {data:{account_id:admin,conversation_id:room,last_read_at:at(55),unread_count:0}};
@@ -127,6 +127,34 @@ module.exports=async function mediaC1DeltaProof(browser,engine,runtime=false){
      resizeResults.push(result);
     }
     console.log('MEDIA-PARENT-01 C1 E4d resize PASS '+engine+' '+party,JSON.stringify(resizeResults.map(x=>({width:x.viewport,pairs:x.pairs,tailDistance:x.tailDistance}))));
+    // E4e: odd prepend via Realtime delta; measure the same pre-existing reading ID, not whichever row becomes first.
+    async function inventory(count,metaMode){
+     const calls=await page.evaluate(({count,metaMode})=>{const f=window.fixtureDeltaMedia,calls=f.limits.length;f.count=count;f.metaMode=metaMode;f.wake({eventType:'UPDATE'});return calls},{count,metaMode});
+     await page.waitForFunction(calls=>window.fixtureDeltaMedia.limits.length>calls,calls);await waitIds(ids.slice(-count));await settle();
+    }
+    await inventory(55,'original');
+    await page.locator('#messages').evaluate(t=>t.dispatchEvent(new WheelEvent('wheel',{deltaY:-500,bubbles:true})));
+    await page.locator('[data-live-message-id="'+ids[25]+'"]').scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>!window.__fixtureC1Scroll.interacting());await settle();
+    const oddBefore=await report();assert(oddBefore.anchor?.id&&!oddBefore.position.pinned);
+    await inventory(56,'original');
+    const oddAfter=await report(),sameOffset=await page.evaluate(id=>{const t=document.querySelector('#messages'),n=t.querySelector('[data-live-message-id="'+id+'"]');return n?n.getBoundingClientRect().top-t.getBoundingClientRect().top:null},oddBefore.anchor.id),oddDrift=sameOffset===null?null:Math.abs(sameOffset-oddBefore.anchor.offset);
+    console.log('MEDIA-PARENT-01 C1 E4e odd prepend '+engine+' '+party,JSON.stringify({id:oddBefore.anchor.id,drift:oddDrift,owners:oddAfter.owners,count:oddAfter.ids.length}));
+    assert.deepEqual(oddAfter.ids,ids);assert(oddAfter.owners&&oddDrift!==null&&oddDrift<=1);
+    // E4f: same original asset ID/key, distinct delta revision supplies late dimensions.
+    // The fixture storage bytes stay unchanged; only the server metadata becomes known.
+    await inventory(55,'original');await inventory(56,'missing');
+    const lateTile=page.locator('[data-live-message-id="'+ids[0]+'"] .media-tile');
+    await lateTile.scrollIntoViewIfNeeded();
+    await page.waitForFunction(id=>{const n=document.querySelector('[data-live-message-id="'+id+'"] [data-image-state=ready] img');return n?.complete&&n.naturalWidth>0},ids[0],{timeout:30000});
+    await page.waitForFunction(()=>!window.__fixtureC1Scroll.interacting());await settle();
+    const lateBefore=await page.evaluate(id=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');window.__lateC1Tile=t;return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),url:t.querySelector('img')?.src,downloads:window.fixtureDeltaMedia.downloads}},ids[0]);
+    assert(Math.abs(lateBefore.ratio-4/3)<.01,JSON.stringify(lateBefore));
+    await inventory(56,'known');
+    const lateAfter=await page.evaluate(id=>{const t=document.querySelector('[data-live-message-id="'+id+'"] .media-tile');return {ratio:parseFloat(t.style.getPropertyValue('--ratio')),sameTile:t===window.__lateC1Tile,urlSame:t.querySelector('img')?.src===window.__lateC1Tile.querySelector('img')?.src,downloads:window.fixtureDeltaMedia.downloads}},ids[0]);
+    console.log('MEDIA-PARENT-01 C1 E4f late metadata '+engine+' '+party,JSON.stringify({beforeRatio:lateBefore.ratio,...lateAfter}));
+    assert(Math.abs(lateAfter.ratio-.5)<.01&&lateAfter.sameTile&&lateAfter.urlSame,JSON.stringify(lateAfter));
+
 
    }
   }finally{try{await page.evaluate(()=>window.__fixtureC1Pair?.restore())}finally{await page.close()}}
