@@ -1,0 +1,13 @@
+{
+  "commit": "0b664cdf130cfafe027cbb2f6be7516cc76b7c54",
+  "originalGitBlob": "c22387562398e24b5768ebdc8a7cb99ce7a74031",
+  "party": "A",
+  "syntheticData": true,
+  "productionNetwork": "connect-src none; local fixture SDK; endpoint replaced",
+  "releaseEligible": false,
+  "staticChecks": {
+    "inlineScripts": 8,
+    "fixtureSyntax": true,
+    "controlsSyntax": true
+  }
+}
