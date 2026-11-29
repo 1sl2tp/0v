@@ -100,22 +100,7 @@ async function cacheFirstPriorityProof(){
 }
 // MEDIA-PARENT-01: test the existing owner, not a duplicate implementation.
 // MEDIA-PARENT-01 C1 E1: counterfactual only; runtime MediaController remains sole owner.
-function mediaC1RatioPlan(metrics,available,reference,gap=6){
- const round=x=>Math.round(x*100)/100,cap=Math.min(available,reference.width),floor=(cap-gap)/2;
- // Full-width live rows are alignment rails, not media padding. Never deduct their empty width from image budget.
- const lanes=[];
- for(let i=0;i<metrics.length;){
-  const a=metrics[i],b=metrics[i+1],single={ids:[a.id],mode:'single',width:a.rowWidth,height:a.rowHeight};
-  if(!b||b.rhythm!=='run'||a.party!==b.party||![a.ratio,b.ratio].every(x=>Number.isFinite(x)&&x>0)){lanes.push(single);i++;continue}
-  const span=cap-gap,verticalA=Math.max(0,a.rowHeight-a.mediaHeight),verticalB=Math.max(0,b.rowHeight-b.mediaHeight);
-  if(span<=0){lanes.push(single);i++;continue}
-  const h=Math.min(span/(a.ratio+b.ratio),a.mediaWidth/a.ratio,b.mediaWidth/b.ratio),equalHeight=[h*a.ratio,h*b.ratio],equalWidth=[Math.min(span/2,a.mediaWidth),Math.min(span/2,b.mediaWidth)];
-  // Require each thumbnail to meet the independent two-column width, without subtracting alignment whitespace.
-  const candidates=[['equal-height',equalHeight],['equal-width',equalWidth]].map(([mode,widths])=>{const heights=[widths[0]/a.ratio,widths[1]/b.ratio];return {ids:[a.id,b.id],mode,widths:widths.map(round),heights:heights.map(round),width:round(widths[0]+widths[1]+gap),height:round(Math.max(heights[0]+verticalA,heights[1]+verticalB)),minWidth:round(Math.min(...widths))}}).filter(x=>x.minWidth>=floor-.01&&x.width<=available+.01&&x.height<a.rowHeight+b.rowHeight+gap-.01).sort((a,b)=>a.height-b.height);
-  if(candidates.length){lanes.push(candidates[0]);i+=2}else{lanes.push(single);i++}
- }
- return {floor:round(floor),cap:round(cap),lanes,height:round(lanes.reduce((s,x)=>s+x.height,0)+gap*Math.max(0,lanes.length-1)),pairs:lanes.filter(x=>x.ids.length===2).length};
-}
+
 function mediaParentProof(){
  const html=require('node:fs').readFileSync('index.html','utf8'),a=html.indexOf('const MediaController={'),b=html.indexOf('const PopupController={',a);
  assert(a>=0&&b>a);const M=new Function(html.slice(a,b)+';return MediaController')();
@@ -499,7 +484,12 @@ function mediaParentProof(){
    await back();
    await pg.waitForFunction(()=>{const app=document.querySelector('#app'),v=JSON.parse(sessionStorage.getItem('0v.view.v1:a')||'null');return !app.hidden&&app.dataset.screen==='contacts'&&v?.screen==='contacts'});
    await pg.evaluate(()=>sessionStorage.setItem('fixture-nav-matrix','1'));
-   await pg.reload({waitUntil:'domcontentloaded'});
+   // E0–E3c are counterfactual measurements against unpaired original rows. Explicit baseline, never loosen the 6px assertion.
+   const baselineUrl=new URL(pg.url());baselineUrl.searchParams.set('live','1');baselineUrl.searchParams.set('apicheck','1');baselineUrl.searchParams.set('mediac1','0');
+   await pg.goto(baselineUrl.href,{waitUntil:'domcontentloaded'});
+   await pg.waitForFunction(()=>document.querySelector('#app')?.dataset.liveChat==='true'&&Array.isArray(window.calls));
+   assert.equal(new URL(pg.url()).searchParams.get('live'),'1');assert.equal(new URL(pg.url()).searchParams.get('mediac1'),'0');
+   console.log('MEDIA-PARENT-01 legacy E0–E3c baseline opt-out '+(webkitTail?'WebKit':'Chromium'));
    await pg.locator('#contacts [data-id=b]').waitFor({state:'visible'}).catch(async e=>{console.error('MOBILE-NAV-01 matrix boot diagnostic',JSON.stringify(await pg.evaluate(()=>({screen:document.querySelector('#app')?.dataset.screen,appHidden:document.querySelector('#app')?.hidden,rowHidden:document.querySelector('#contacts [data-id=b]')?.hidden,query:document.querySelector('#search')?.value,saved:JSON.parse(sessionStorage.getItem('0v.view.v1:a')||'null'),calls:window.calls}))));throw e});
    const open=id=>pg.locator('#contacts [data-id='+id+']').click();
    const ready=room=>pg.waitForFunction(room=>{const app=document.querySelector('#app'),m=document.querySelector('#messages');return !app.hidden&&app.dataset.screen==='chat'&&m.dataset.liveRoom===room&&!document.querySelector('#composer').inert&&!!m.querySelector('[data-live-message-id]')},room);
@@ -700,7 +690,7 @@ function mediaParentProof(){
         const reference={width:refPair.grid.width,tileWidths:refPair.tiles.map(x=>x.width)};
         const ratios=await pg.evaluate(()=>[...[{width:32,height:64},{width:64,height:32},{width:48,height:48}].map(a=>window.__fixtureMediaParent.fixedRatios([a])[0])]);
         const ratioMetrics=proof.metrics.map((m,i)=>({...m,ratio:ratios[i%3]}));
-        const projected=proof.summaries.map(s=>{const p=mediaC1RatioPlan(ratioMetrics.slice(0,s.count),proof.available,reference);return {count:s.count,baseline:s.baselineHeight,noShrink:s.candidateHeight,ratioHeight:p.height,pairs:p.pairs,floor:p.floor,cap:p.cap,lanes:p.lanes}});
+        const projected=await pg.evaluate(({summaries,ratioMetrics,available,reference})=>summaries.map(s=>{const p=window.__fixtureMediaParent.planConsecutiveImages(ratioMetrics.slice(0,s.count),available,reference);return {count:s.count,baseline:s.baselineHeight,noShrink:s.candidateHeight,ratioHeight:p.height,pairs:p.pairs,floor:p.floor,cap:p.cap,lanes:p.lanes}}),{summaries:proof.summaries,ratioMetrics,available:proof.available,reference});
         for(const p of projected){assert.deepEqual(p.lanes.flatMap(l=>l.ids),proof.metrics.slice(0,p.count).map(m=>m.id));assert(p.ratioHeight<=p.baseline+1&&p.lanes.every(l=>l.width<=proof.available+1),JSON.stringify(p));for(const l of p.lanes.filter(l=>l.ids.length===2)){for(let i=0;i<2;i++){const source=ratioMetrics.find(m=>m.id===l.ids[i]);assert(Math.abs(l.widths[i]-l.heights[i]*source.ratio)<=.03&&l.widths[i]<=source.mediaWidth+.01&&l.widths[i]>=p.floor-.01,JSON.stringify(l))}}}
         console.log('MEDIA-PARENT-01 C1 E2 PLAN '+engine+' '+width+' '+party,JSON.stringify({reference,available:proof.available,projected}));
 
@@ -809,7 +799,7 @@ function mediaParentProof(){
          },{groups:result.groups,party});
          let pairs=0,maxError=0,checked=0;
          for(const metrics of reflow.runs){
-          const p=mediaC1RatioPlan(metrics,reflow.available,reference);
+          const p=await pg.evaluate(({metrics,available,reference})=>window.__fixtureMediaParent.planConsecutiveImages(metrics,available,reference),{metrics,available:reflow.available,reference});
           assert.deepEqual(p.lanes.flatMap(l=>l.ids),metrics.map(m=>m.id));
           const plan={...p,count:metrics.length,ratioHeight:p.height};
           const fresh=await pg.evaluate(renderC1Candidate,{projected:[plan],metrics,party,anchor});
@@ -1193,7 +1183,7 @@ function mediaParentProof(){
 
    await away();await pg.locator('[data-live-message-id="old-22"]').evaluate(e=>e.style.minHeight='600px');await raf();assert(await pg.locator('#messages').evaluate(m=>m.scrollTop<=1));await pg.locator('[data-live-message-id="old-22"]').evaluate(e=>e.style.minHeight='');await pg.locator('#jumpBottom').tap();await tail();
    const navWidthProof=[];const navOriginal=pg.viewportSize();for(const width of [320,375,390,430]){await pg.setViewportSize({width,height:844});await raf();assert.equal(await swipeFixture(50,120,0),'chat');assert.equal(await swipeFixture(12,20,120),'chat');assert.equal(await swipeFixture(12,120,0),'contacts');await pg.locator('#contacts [data-id=c]').click();await pg.waitForFunction(()=>document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert&&document.querySelector('[data-live-message-id=m]'));assert.notEqual(await pg.evaluate(()=>document.activeElement?.id),'draft');navWidthProof.push({width,edge:true,nonedge:true,vertical:true,reopen:true,focused:false})}if(navOriginal)await pg.setViewportSize(navOriginal);console.log('MOBILE-NAV-01 WebKit route matrix',JSON.stringify(navWidthProof));
-   await mobileMediaMatrix();await mobilePopupMatrix();await mobileMessageActionsMatrix();await mobileBackMatrix();await mobileNotifyMatrix();await navTwoRoomMatrix();await require('./tests/media-c1-delta-browser.cjs')(browser,webkitTail?'WebKit':'Chromium');assert.deepEqual(errors,[]);console.log('WebKit mobile live tail tap, late batch and user-away passed',JSON.stringify(batch));await pg.close();return;
+   await mobileMediaMatrix();await mobilePopupMatrix();await mobileMessageActionsMatrix();await mobileBackMatrix();await mobileNotifyMatrix();await navTwoRoomMatrix();await require('./tests/media-c1-delta-browser.cjs')(browser,webkitTail?'WebKit':'Chromium');await require('./tests/media-c1-delta-browser.cjs')(browser,webkitTail?'WebKit':'Chromium',true);assert.deepEqual(errors,[]);console.log('WebKit mobile live tail tap, late batch and user-away passed',JSON.stringify(batch));await pg.close();return;
  }
  // Live directory idempotent refresh: no avatar/row recreation on equal payload.
  await pg.evaluate(()=>{window.stableContact=document.querySelector('#contacts [data-id=c]');window.stableAvatar=window.stableContact.querySelector('img');window.stableName=window.stableContact.querySelector('.identity b');window.stableStamp=window.stableContact.querySelector('.time');window.directoryBefore=window.calls.filter(x=>x==='directory').length;document.querySelector('#directoryRefresh').click()});
@@ -1472,7 +1462,7 @@ function mediaParentProof(){
  assert.deepEqual(errors,[]);
  assert.deepEqual(await savedChatRoute(),chatRouteBeforeBills,'standalone bill route must not overwrite saved chat route');
  await pg.goto('https://1sl2tp.github.io/0v/?cachepackage=0');await pg.getByText('Tin nhắn kiểm thử',{exact:true}).waitFor({state:'visible'}).catch(async e=>{console.error('NOTIFY-01 bill roundtrip diagnostic',JSON.stringify(await pg.evaluate(()=>({saved:JSON.parse(sessionStorage.getItem('0v.view.v1:a')||'null')?.screen,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,inert:document.querySelector('#composer')?.inert,logged:sessionStorage.getItem('fixture-logged')==='1',messages:document.querySelectorAll('#messages [data-live-message-id]').length,calls:window.calls,bootVisible:!document.querySelector('#liveBoot')?.hidden}))),errors);throw e});assert.equal(await pg.locator('#app').getAttribute('data-screen'),'chat');
- await pg.setViewportSize({width:390,height:844});await mobileMediaMatrix();await mobilePopupMatrix();await mobileMessageActionsMatrix();await mobileBackMatrix();await mobileNotifyMatrix();await navTwoRoomMatrix();await require('./tests/media-c1-delta-browser.cjs')(browser,webkitTail?'WebKit':'Chromium');await pg.setViewportSize({width:390,height:844});
+ await pg.setViewportSize({width:390,height:844});await mobileMediaMatrix();await mobilePopupMatrix();await mobileMessageActionsMatrix();await mobileBackMatrix();await mobileNotifyMatrix();await navTwoRoomMatrix();await require('./tests/media-c1-delta-browser.cjs')(browser,webkitTail?'WebKit':'Chromium');await require('./tests/media-c1-delta-browser.cjs')(browser,webkitTail?'WebKit':'Chromium',true);await pg.setViewportSize({width:390,height:844});
  // Real live path must reach the shared ReleaseUpdater, not return before it starts.
  const releaseOrigin='https://1sl2tp.github.io/0v/',releaseCurrent=JSON.parse(require('node:fs').readFileSync('version.json','utf8')).version;const releaseParts=releaseCurrent.match(/^v(\d+)\.(\d+)$/);assert(releaseParts,'fixture expects vMAJOR.MINOR');const releaseNext='v'+releaseParts[1]+'.'+(Number(releaseParts[2])+1),releaseNextQuery=releaseNext.slice(1);assert(phaseFixture.includes(releaseCurrent),'fixture must contain current release');let releaseReady=false;
  await pg.route(releaseOrigin+'version.json*',r=>r.fulfill({json:{version:releaseReady?releaseNext:releaseCurrent,entry:'index.html',snapshot:'release-'+(releaseReady?releaseNext:releaseCurrent)+'.html',gitBlobSha:'a'.repeat(40)}}));

@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.294)
+## 00. Chỉ mục rule đang có hiệu lực (v13.295)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2181,3 +2181,29 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 - History prepend is a structural projection. While manual motion is active, use the existing ScrollController defer/finish transaction; preserve reading ID and offset, never add a second scroll writer. Keep the four protected keyboard ranges byte-identical. Evidence: d2ea826 job 141178523666, 30→50 rows, reading ID …030→…010 at unchanged scrollTop 1099, offset 43px; active pair geometry 0px drift. Candidate fd68851 requires Chromium/WebKit proof for moving/idle paging and active viewer before release; no change to financial logic or SQL.
 
 - E3d 4e0376e, run 46211709301 job 141186670272 SUCCESS: Chromium/WebKit A/B, 12/12 anchor/viewer observations, max drift 0px, same reading ID and viewer IDs, pair 157/157px. KB baseline true. Reconcile main #329 without changing package workflow or release policy; exact-head CI and Pages proof pending. C1 layout remains fixture-only, runtime integration separate.
+
+
+### MEDIA-PARENT-01 C1 E4a — planner ownership preparation (v13.295 candidate)
+- Transfer the exact E2 deterministic ratio planner into MediaController.planConsecutiveImages. E2/E3a/E3c browser tests now call that actual owner, not a duplicate test-side algorithm. No production DOM projection or scroll writer yet; E3d remains an inline fixture. Keep original message IDs, bill/file/text/day boundaries and protected keyboard ranges. Reconcile after #332 release, require exact-head CI and independently test actual runtime projection before enabling. v13.295 is preparation only, not a release.
+
+
+### MEDIA-PARENT-01 C1 E4b — experimental runtime projection
+- Opt-in only when apicheck=1 and mediac1=1. MediaController projects eligible consecutive single-image rows without reparenting. It restores only owned inline properties, measures original geometry, uses the ratio planner, and runs inside existing renderLiveSnapshot/ScrollController projection transaction. Structural refresh is deferred during motion. E3d now also runs against the actual owner projection with no fixture inline styles. Resize, late metadata and full runtime 1–56 matrix remain pending; default runtime unchanged. Do not release or enable until exact-head CI and all lifecycle gates pass.
+
+
+### MEDIA-PARENT-01 C1 E4c — actual runtime inventory fixture
+- Extend existing opt-in delta browser fixture, after its 30→50→56 and active-viewer gate, to exercise all counts 1–56 through intercepted Realtime callbacks and authoritative delta inventory. Assert exact chronological IDs, direct row/action ownership, expected pairs, containment, tile ratio, pair/lane gap and latest physical bottom ≤1px. Chromium/WebKit × A/B at 390 CSS px; no fixture layout styles in runtime path. No additional production code, no change to protected ranges or release policy; CI not yet observed. Native E4, resize, late metadata and anchor changes on odd prepend remain separate open gates.
+
+
+### MEDIA-PARENT-01 C1 E5 — default-on candidate, native release gate
+- Exact head c43cb88: CI 5/5, E4c 224/224, E4d resize 20/20 (tail/containment/ratio/pair errors 0px), E4e odd prepend 4/4 (same ID, 0px), E4f late metadata 4/4 (ratio 4/3→0.5, same tile/URL, 56→56 downloads, anchor 0.25px). Focused 8/8 synthetic Web/PWA, Bank fixtures PASS. These are browser fixtures, not native device results.
+- Draft candidate: enable C1 on normal live chat URL, retain diagnostic opt-out apicheck=1&mediac1=0 for baseline comparison, exclude standalone bills. No second scroll writer, no backend/SQL/ledger/workflow change. Run existing CI suite on actual default candidate and repeat E3d/E4c–f without opt-in; no release based on c43cb88 alone. Keep #333 Draft and main unchanged until exact-head 5/5 and native E4 Web/PWA pass; no auto-merge. KB4 byte-identical to main. Native evidence must include iPhone Safari and installed PWA, both A/B, 1/2/3/55/56 images, actual scroll/resize/rotation, prepend, late metadata, viewer open/close, keyboard open/close, warm cache and F5; capture same ID/URL for in-session updates, zero additional downloads for cached unchanged assets, reading-anchor and tail drift ≤1px; record device/browser/build and raw measurements. Missing or failing evidence blocks merge/publication. Rollback candidate gate to prior opt-in if regression is demonstrated, fix only API owner.
+
+
+### MEDIA-PARENT-01 C1 E5b — baseline separation and native checkpoint tool
+- 2efc945 CI 4/5: API run 46238987615 job 141271284181 Chromium failed audit-api-browser.cjs:693, legacy E0 asserts every adjacent original row top=prior bottom+6. Observed valid paired rows width145 at 320, same top/bottom, so old unpaired counterfactual is invalid under C1 default. Preserve assertion unchanged; route the legacy nav matrix through explicit diagnostic opt-out until default package tests, retain normal URL default E3d/E4c–f fixture and earlier default regression. No layout algorithm change or threshold relaxation. WebKit/default lifecycle not reached in failed run. Focused 8/8 synthetic, Bank/Scroll/Cache PASS.
+- Add native C1 checkpoints within existing S4 panel (Tiện ích → S4), counters from approved scope, no network/cache/scroll writer. Before/after compare retained ID order, ready tile/URL identity, ratio, containment, reading anchor or tail, global download/byte deltas. Expire after 120s and reject scope change; no raw IDs/URLs/content in export. F5 checkpoint separate, not same blob URL across reload. Tool records observations only (not auto PASS); fixture checks read-only report and no private ID/URL. Native iPhone Safari/PWA not yet measured; keep Draft, require exact-head CI and native evidence before release.
+
+
+### MEDIA-PARENT-01 C1 E5c — preserve live routing for legacy baseline
+- 67f6744 CI 4/5: API46239474552 job141272785516 failed Chromium at audit-api-browser.cjs:490, 30s waiting room B. Diagnostic screen=contacts but SDK calls absent. Root cause: Chromium ordinary URL ?cachepackage=0 is implicit live; adding apicheck/mediac1 without live=1 switches to demo by existing route predicate. Add explicit live=1 only to baseline fixture URL and assert live root + SDK calls before room B. Keep original 6px assertion, default E3d/E4c–f and native checkpoint proof unchanged. No runtime change; no thresholds relaxed. WebKit/baseline/E4/native checkpoint not reached in failed run. Focused 8/8, Bank/Scroll/Cache PASS; KB4 and HTML/manifest unchanged. Keep #333 Draft until exact-head 5/5 and native Web/PWA evidence; no merge or publication.
