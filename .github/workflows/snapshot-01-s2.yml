@@ -19,6 +19,7 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit
       - run: node tests/snapshot-01-durable-browser.cjs
       - run: node tests/live-cache-read-tail-browser.cjs
+      - run: node tests/media-large-cache-browser.cjs
   metadata-sql:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -32,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: PGPASSWORD=fixture psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f references/cache-lifecycle-01/media-revisions-fixture.sql
-  public-proof-299:
+  public-proof-301:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -41,8 +42,8 @@ jobs:
           python - <<'PY'
           import urllib.request,json,hashlib,time
           origin='https://1sl2tp.github.io/0v/'
-          expected='v13.299'
-          blob='1d401f8c4e51c89b9e384bf84962d5e0c01172bd'
+          expected='v13.301'
+          blob='936770ce7cd5ceb068bd3d67440e4ca2b07f9c21'
           def read(path):
               req=urllib.request.Request(origin+path+'?_proof='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':'0v-public-proof'})
               with urllib.request.urlopen(req,timeout=15) as r:
@@ -52,7 +53,7 @@ jobs:
               return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
           manifest=json.loads(read('version.json'))
           index=read('index.html')
-          snapshot=read('release-v13.299.html')
+          snapshot=read('release-v13.301.html')
           bill=read('bill.html')
           print(json.dumps({'expected':expected,'publicVersion':manifest.get('version'),'publicManifestBlob':manifest.get('gitBlobSha'),'indexBlob':git_blob(index),'snapshotBlob':git_blob(snapshot),'billBlob':git_blob(bill)}))
           assert manifest.get('version')==expected and manifest.get('gitBlobSha')==blob and git_blob(index)==blob and git_blob(snapshot)==blob and git_blob(bill)==blob

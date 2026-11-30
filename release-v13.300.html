@@ -440,14 +440,14 @@ button[data-button-kind=primary]:not(:disabled):active{background-color:var(--ac
 }
 /* FL owner: content + one functional layer. Apple WWDC25 219/356.
    Web approximation, opt-in; no native lensing or glass-on-glass. */
-html[data-floating="1"] #app{--composer-reserve:calc(var(--composer-min-height) + var(--composer-frame-top) + var(--composer-frame-bottom))}
+html[data-floating="1"] #app{--thread-composer-gap:12px;--composer-reserve:calc(var(--composer-min-height) + var(--composer-frame-top) + var(--composer-frame-bottom))}
 html[data-floating="1"] #app>[data-ui-slot~="conversation"]{position:relative;grid-template-rows:auto minmax(0,1fr)}
 
 html[data-floating="1"] #app>[data-ui-slot~="conversation"]>.composer-frame{position:absolute;inset:auto 0 0;z-index:5;background:transparent;pointer-events:none;padding-inline:var(--composer-inset,8px)}
 html[data-floating="1"] #app>[data-ui-slot~="conversation"]>.composer-frame::before{content:"";position:absolute;inset:-18px 0 0;background:linear-gradient(to bottom,transparent,rgba(255,255,255,.16) 30%,rgba(255,255,255,.36));pointer-events:none}
 html[data-floating="1"] #app>[data-ui-slot~="conversation"]>.composer-frame>.composer{position:relative;pointer-events:auto}
 html[data-floating="1"] #app>[data-ui-slot~="conversation"]>[data-ui-slot~="chat-view"]{margin-bottom:0}
-html[data-floating="1"] #app>[data-ui-slot~="conversation"] [data-ui-slot~="messages"]{padding-bottom:calc(var(--composer-reserve,74px) + 12px);scroll-padding-bottom:calc(var(--composer-reserve,74px) + 12px)}
+html[data-floating="1"] #app>[data-ui-slot~="conversation"] [data-ui-slot~="messages"]{padding-bottom:calc(var(--composer-reserve,74px) + var(--thread-composer-gap));scroll-padding-bottom:calc(var(--composer-reserve,74px) + var(--thread-composer-gap))}
 html[data-floating="1"] #jumpBottom{bottom:calc(var(--composer-reserve,74px) + 8px)}
 html[data-floating="1"] .composer[data-glass=g1]>[data-ui-slot~="icon"]:active:not(:disabled){background-color:var(--surface-pressed)}
 html[data-floating="1"] .composer[data-glass=g1]>.send:active:not(:disabled){background-color:var(--action-pressed)}
@@ -463,7 +463,7 @@ html[data-floating="1"] #app>[data-ui-slot~="conversation"]>.composer-frame::bef
  --app-top-controls:52px;--app-top-reserve:calc(var(--app-top-controls) + var(--safe-visible-top));
  --composer-edge:1px;--composer-min-height:calc(var(--input-height) + 2 * var(--composer-edge) + 2px);
  --composer-radius:calc(var(--composer-min-height) / 2);
- --app-composer-width:82%;--composer-frame-top:4px;--app-message-gap:12px;--app-message-bubble:#eaeaea;--app-action-face:32px;--app-jump-gap:12px;--app-content-inset:16px;--app-avatar:32px;--app-header-inset:20px;--app-chat-ink:#0d0d0d;--app-chat-surface:var(--paper);
+ --app-composer-width:82%;--composer-frame-top:4px;--thread-composer-gap:16px;--app-message-gap:12px;--app-message-bubble:#eaeaea;--app-action-face:32px;--app-jump-gap:12px;--app-content-inset:16px;--app-avatar:32px;--app-header-inset:20px;--app-chat-ink:#0d0d0d;--app-chat-surface:var(--paper);
  --composer-reserve:calc(var(--composer-min-height) + var(--composer-frame-top) + var(--composer-frame-bottom));
  }
  html[data-floating="1"] #app>[data-ui-slot~="conversation"]{grid-template-rows:minmax(0,1fr);background:var(--app-chat-surface);color:var(--app-chat-ink)}
@@ -511,7 +511,7 @@ html[data-floating="1"] #app>[data-ui-slot~="conversation"]>.composer-frame::bef
  inset:-12px 0 0;background:linear-gradient(to bottom,transparent,rgba(255,255,255,.14) 35%,rgba(255,255,255,.32));
  }
  /* LIVE-THREAD-BOUNDARY-01: paint and hit-test inside existing measured reserves. */
- html[data-floating="1"] #app[data-live-chat="true"]>[data-ui-slot~="conversation"] [data-ui-slot~="messages"]{clip-path:inset(var(--app-top-reserve) 0 var(--composer-reserve) 0)}
+ html[data-floating="1"] #app[data-live-chat="true"]>[data-ui-slot~="conversation"] [data-ui-slot~="messages"]{clip-path:inset(var(--app-top-reserve) 0 calc(var(--composer-reserve) + var(--thread-composer-gap) - 4px) 0)}
  /* COMPOSER-01: nonempty draft retains the active width after blur; same owner and breakpoint. */
  html[data-floating="1"] #app[data-live-chat="true"]>[data-ui-slot~="conversation"]>.composer-frame>.composer:has(>textarea:focus,>textarea:not(:placeholder-shown)){width:94%}
  /* Keyboard state is semantic, never a viewport geometry switch. Bottom padding is owned by composer-frame tokens. */
@@ -2595,36 +2595,7 @@ const DraftMedia=(()=>{
  const end=id=>{if(loadingOwner!==id)return false;loadingOwner=null;return true};
  const pending=id=>loadingOwner===id, busy=()=>loadingOwner!==null;
  const any=()=>busy()||[...rooms.values()].some(x=>x.length);
- // MEDIA-DRAFT-02: one ordered ingestion owner for all attachment sources.
- async function ingest(id,files,{allowFiles,valid,onState}){
-  if(!valid()||!files.length)return {status:'stale'};
-  if(!begin(id))return {status:'busy'};
-  const staged=[];let accepted=0,rejected=0,overflow=0;
-  try{
-   onState(true);
-   for(const file of files){
-    if(!valid())return {status:'stale'};
-    const kind=MediaController.draftKind(file,allowFiles);
-    if(!kind){rejected++;continue}
-    if(list(id).length+staged.length>=limit){overflow++;continue}
-    const alt=file.name||'Ảnh đính kèm';
-    // Take ownership of exact bytes before a native chooser can release its File backing.
-    let owned;try{const bytes=await file.arrayBuffer();if(!valid())return {status:'stale'};if(bytes.byteLength!==file.size){rejected++;continue}owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)})}catch{rejected++;continue}
-    if(kind!=='image'){staged.push({kind,blob:owned,alt,mime:owned.type});continue}
-    const blob=MediaController.imageBlob(owned);if(!blob){rejected++;continue}
-    let src=URL.createObjectURL(blob);
-    try{const img=new Image();img.src=src;await img.decode();
-     if(!valid())return {status:'stale'};
-     if(!img.naturalWidth||!img.naturalHeight){rejected++;continue}
-     staged.push({kind,blob,src,width:img.naturalWidth,height:img.naturalHeight,alt,mime:MediaController.normalizeMime(blob.type)});src=null
-    }catch{rejected++}finally{if(src)URL.revokeObjectURL(src)}
-   }
-   if(!valid())return {status:'stale'};
-   for(const item of staged){if(add(id,item)){accepted++;item.src=null}else overflow++}
-   return {status:'done',accepted,rejected,overflow}
-  }finally{for(const item of staged)if(item.src)URL.revokeObjectURL(item.src);end(id);onState(false)}
- }
- return Object.freeze({list,add,remove,take,any,limit,maxBytes,begin,end,pending,busy,ingest})
+ return Object.freeze({list,add,remove,take,any,limit,maxBytes,begin,end,pending,busy})
 })();
 function renderDraftMedia(){
  const rail=document.querySelector('[data-draft-media]');if(!rail)return;const items=DraftMedia.list(active),owner=active,prior=rail.dataset.owner===owner?rail.scrollLeft:0;rail.dataset.owner=owner;rail.replaceChildren();rail.hidden=!items.length;draftForm.dataset.hasAttachments=String(Boolean(items.length));draftForm.dataset.mediaPending=String(DraftMedia.pending(owner));
@@ -3520,7 +3491,7 @@ function mountLiveChat(root){
  livePickerContext=()=>scope&&selected?scope:null;
  livePickerValid=session=>!!session&&scope===session;
  liveAttachmentStarted=owner=>attachmentRooms.add(owner);
- liveAttachmentFinished=(owner,session=scope)=>{if(scope&&selected)updateComposer();if(scope===session&&owner===selected)setSendStatus(DraftMedia.list(owner).length?'Tệp đang ở bản nháp. API gửi media chưa kết nối.':'')};
+ liveAttachmentFinished=owner=>{if(owner===selected)setSendStatus(DraftMedia.list(owner).length?'Tệp đang ở bản nháp. API gửi media chưa kết nối.':'')};
  function updateComposer(){if(selected)renderDraftMedia();else{$live('[data-draft-media]').replaceChildren();$live('[data-draft-media]').hidden=true}resizeDraft();mediaTrigger.disabled=DraftMedia.busy()||!selected}
  draft.addEventListener('input',()=>{if(selected)drafts.set(selected,draft.value);updateComposer()});
  draft.addEventListener('compositionend',updateComposer);
@@ -3663,7 +3634,8 @@ function mountLiveChat(root){
   const ok=enabled&&LiveChatSnapshotPolicy.readContext({visible:!document.hidden,focused:document.hasFocus(),screen:root.dataset.screen,pending:navigationPending||restoring,overlay:!!document.querySelector('dialog[open]'),room});
   const key=ok?room+':'+choice:'';if(key!==liveReadContextKey){liveReadSeen.clear();liveReadTail=null;liveReadContextKey=key}if(!ok){root.dataset.liveReadStatus=enabled?'inactive':'unsupported';return}if(liveReadBusy)return;if(row.unreadCount===0){root.dataset.liveReadStatus='confirmed';return}
   const now=performance.now(),viewport=thread.getBoundingClientRect(),header=root.querySelector('.conversation>.panel-head')?.getBoundingClientRect(),v=window.visualViewport;
-  const bounds={left:Math.max(viewport.left,v?.offsetLeft||0),right:Math.min(viewport.right,(v?.offsetLeft||0)+(v?.width||innerWidth)),top:Math.max(viewport.top,header?.bottom||viewport.top,v?.offsetTop||0),bottom:Math.min(viewport.bottom,frame.getBoundingClientRect().top,(v?.offsetTop||0)+(v?.height||innerHeight))};
+  const threadClipGap=document.documentElement.dataset.floating==='1'&&matchMedia('(max-width:767px)').matches?Math.max(0,(parseFloat(getComputedStyle(thread).getPropertyValue('--thread-composer-gap'))||16)-4):0;
+  const bounds={left:Math.max(viewport.left,v?.offsetLeft||0),right:Math.min(viewport.right,(v?.offsetLeft||0)+(v?.width||innerWidth)),top:Math.max(viewport.top,header?.bottom||viewport.top,v?.offsetTop||0),bottom:Math.min(viewport.bottom,frame.getBoundingClientRect().top-threadClipGap,(v?.offsetTop||0)+(v?.height||innerHeight))};
   if(bounds.bottom<=bounds.top||bounds.right<=bounds.left){liveReadSeen.clear();liveReadTail=null;return}
   const samples=[];for(const node of thread.querySelectorAll('[data-live-incoming="true"]')){const id=node.dataset.liveMessageId,at=Number(node.dataset.liveCreatedAt);if(!ThreadBillAutoPolicy.uuid(id)||!Number.isFinite(at)||at<=row.readAt)continue;const part=ReadStateController.measureParts(node,id,bounds,node.dataset.liveSignature);if(part)samples.push(part)}
   let ids=liveReadSeen.sample(samples,now).slice(0,100);
@@ -4112,7 +4084,7 @@ function beginSharedNavigation(where,save,switching=false){
 // One native picker. The + button owns activation; the co-located file input is its native anchor.
 const mediaTrigger=$('#mediaBtn'),photoInput=make('input');
 photoInput.type='file';photoInput.accept='image/*';if(isLive)photoInput.accept=['image/*','audio/*',...MediaController.draftFileMimes()].join(',');photoInput.multiple=true;photoInput.dataset.draftMediaPicker='true';photoInput.tabIndex=-1;photoInput.setAttribute('aria-hidden','true');mediaTrigger.setAttribute('aria-label',isLive?'Thêm ảnh hoặc tệp':'Thêm ảnh');mediaTrigger.insertAdjacentElement('afterend',photoInput);
-let pickerOwner=null,pickerTrace=()=>{},pickerSession=null,pickerEpoch=null;
+let pickerOwner=null,pickerTrace=()=>{},pickerSession=null;
 function finishPickerHandoff(){const owner=pickerOwner;pickerOwner=null;delete draftForm.dataset.nativePicker;return owner}
 function beginPickerHandoff(owner){pickerOwner=owner;draftForm.dataset.nativePicker='true'}
 // Attachment owns one native request only. The v13.27 Input focus/blur owner is independent.
@@ -4125,7 +4097,7 @@ mediaTrigger.addEventListener('mousedown',preserveAttachmentFocus);
 mediaTrigger.addEventListener('click',()=>{
  if(app.dataset.screen!=='chat'||DraftMedia.busy()||(isLive&&!livePickerContext()))return;
  if(pickerOwner!==null)finishPickerHandoff();
- beginPickerHandoff(active);pickerSession=isLive?livePickerContext():null;pickerEpoch=navigationEpoch;
+ beginPickerHandoff(active);pickerSession=isLive?livePickerContext():null;
  try{
   pickerTrace('before-native-request');
   photoInput.click();
@@ -4133,43 +4105,21 @@ mediaTrigger.addEventListener('click',()=>{
  }catch(error){finishPickerHandoff();pickerTrace('native-request-error');console.warn('Native attachment picker unavailable',error?.name||'Error')}
 });
 photoInput.addEventListener('click',e=>e.stopPropagation());
-photoInput.addEventListener('cancel',()=>{finishPickerHandoff();pickerSession=null;pickerEpoch=null});
- function draftMediaContext(){return {owner:active,session:isLive?livePickerContext():null,epoch:navigationEpoch}}
- function validDraftMedia(ctx){return !!ctx.owner&&ctx.owner===active&&ctx.epoch===navigationEpoch&&!navigationPending&&!app.hidden&&app.dataset.screen==='chat'&&!draftForm.inert&&(!isLive||livePickerValid(ctx.session))}
- async function acceptDraftFiles(files,ctx){
-  if(!files.length||!validDraftMedia(ctx))return;
-  const result=await DraftMedia.ingest(ctx.owner,files,{allowFiles:isLive,valid:()=>validDraftMedia(ctx),onState:pending=>{
-   if(pending&&isLive)liveAttachmentStarted(ctx.owner);
-   if(validDraftMedia(ctx)){renderDraftMedia();resizeDraft()}
-   if(!pending&&isLive)liveAttachmentFinished(ctx.owner,ctx.session)
-  }});
-  if(validDraftMedia(ctx)&&result.status==='done'&&(result.rejected||result.overflow)){
-   Popup.open({type:'form',title:'Một số tệp chưa được thêm',description:[result.rejected?result.rejected+' tệp không hợp lệ hoặc không được hỗ trợ.':'',result.overflow?'Tối đa '+DraftMedia.limit+' tệp mỗi bản nháp; '+result.overflow+' tệp chưa được thêm.':'','Mỗi tệp tối đa 15 MB.'].filter(Boolean).join(' ')})
-  }
- }
- photoInput.addEventListener('change',async()=>{
-  const files=Array.from(photoInput.files),picked=finishPickerHandoff(),session=pickerSession,epoch=pickerEpoch;pickerSession=null;pickerEpoch=null;
-  try{
-   if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;
-   await acceptDraftFiles(files,{owner:picked??active,session,epoch:epoch??navigationEpoch});
-  }finally{
-   // Do not invalidate native file bytes during ingestion or clear a newer selection.
-   if(photoInput.files.length===files.length&&files.every((file,i)=>photoInput.files[i]===file))photoInput.value='';
-  }
- });
- const fileTransfer=t=>!!t&&(Array.from(t.types||[]).includes('Files')||!!t.files?.length);
- draftForm.addEventListener('dragover',e=>{if(!fileTransfer(e.dataTransfer))return;e.preventDefault();e.dataTransfer.dropEffect=validDraftMedia(draftMediaContext())&&!DraftMedia.busy()?'copy':'none'});
- draftForm.addEventListener('drop',e=>{if(!fileTransfer(e.dataTransfer))return;e.preventDefault();void acceptDraftFiles(Array.from(e.dataTransfer.files||[]),draftMediaContext())});
- draft.addEventListener('paste',e=>{
-  if(Input.isComposing(draft,e))return;const data=e.clipboardData;if(!data)return;
-  const files=Array.from(data.files||[]),candidates=files.length?files:Array.from(data.items||[]).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter(Boolean);
-  const images=candidates.filter(x=>MediaController.isImageMime(x.type));if(!images.length)return;
-  const ctx=draftMediaContext();if(!validDraftMedia(ctx))return;
-  if(!data.getData('text/plain'))e.preventDefault();
-  void acceptDraftFiles(images,ctx);
- });
+photoInput.addEventListener('cancel',()=>{finishPickerHandoff();pickerSession=null});
+photoInput.addEventListener('change',async()=>{
+ const files=Array.from(photoInput.files),picked=finishPickerHandoff(),owner=picked??active,session=pickerSession;pickerSession=null;photoInput.value='';if(!files.length||(isLive&&(picked===null||!session||!livePickerValid(session))))return;
+ const supported=files.filter(file=>MediaController.draftKind(file,isLive));
+ if(supported.length!==files.length&&owner===active)Popup.open({type:'form',title:'Tệp chưa được hỗ trợ',description:isLive?'Nhận ảnh, ghi âm và tài liệu hỗ trợ tối đa 15 MB mỗi tệp; video chưa được hỗ trợ gửi.':'Hiện vùng gõ chỉ nhận ảnh tối đa 15 MB mỗi ảnh; tệp khác chưa được thêm.'});
+ if(!supported.length||!DraftMedia.begin(owner))return;if(isLive)liveAttachmentStarted(owner);
+ if(owner===active){renderDraftMedia();resizeDraft()}
+ try{for(const file of supported){if(DraftMedia.list(owner).length>=DraftMedia.limit||(isLive&&!livePickerValid(session)))break;const kind=MediaController.draftKind(file,isLive);if(!kind)continue;
+ if(kind!=='image'){DraftMedia.add(owner,{kind,blob:file,alt:file.name,mime:MediaController.normalizeMime(file.type)});continue}
+ const blob=MediaController.imageBlob(file);if(!blob)continue;const src=URL.createObjectURL(blob),img=new Image();img.src=src;try{await img.decode();if((isLive&&!livePickerValid(session))||!img.naturalWidth||!img.naturalHeight||!DraftMedia.add(owner,{kind:'image',blob,src,width:img.naturalWidth,height:img.naturalHeight,alt:file.name,mime:MediaController.normalizeMime(blob.type)}))URL.revokeObjectURL(src)}catch{URL.revokeObjectURL(src)}
+ } }finally{DraftMedia.end(owner);if(owner===active&&(!isLive||livePickerValid(session))){renderDraftMedia();resizeDraft();if(isLive)liveAttachmentFinished(owner)}}
+});
 
- applyViewport();
+
+applyViewport();
 const BusinessProjectionAPI=(()=>{
  function amount(value){if(typeof value==='number'&&!Number.isSafeInteger(value))throw TypeError('Use canonical decimal string for fractional or unsafe amount');return DecimalAPI.canonical(typeof value==='number'?String(value):value)}
  const display=value=>value===null||value===undefined?'Thiếu thông tin':FormatAPI.decimal(amount(value));
@@ -6216,7 +6166,7 @@ const panels=[...app.querySelectorAll(':scope > .rail,:scope > .directory,:scope
 for(let i=0;i<panels.length;i++)for(let j=i+1;j<panels.length;j++)overlap('G43 Không chồng vùng chính',panels[i],panels[j]);
 for(const e of app.querySelectorAll('.panel-head,.chat-view,.composer-frame,.messages,.contacts,.module-content'))if(shown(e)){check('G44 Không tràn ngang / '+e.className,Math.max(0,e.scrollWidth-e.clientWidth),0)}
 for(const head of app.querySelectorAll('.panel-head'))if(shown(head)){const parts=[...head.children].filter(shown);for(let i=0;i<parts.length;i++){inside('G45 Header / con',head,parts[i]);for(let j=i+1;j<parts.length;j++)overlap('G46 Header không chồng',parts[i],parts[j])}}
-const chat=app.querySelector('.chat-view'),frame=app.querySelector('.composer-frame');if(shown(chat)&&shown(frame)&&shown(messages)){if(document.documentElement.dataset.floating==='1'){check('G47 Floating: đáy cuộn / đáy frame',rect(messages).bottom,rect(frame).bottom);check('G48 Floating: reserve đủ',Math.max(0,rect(frame).height+12-parseFloat(getComputedStyle(messages).paddingBottom)),0);const last=messages.lastElementChild;if(last&&nearBottom())check('G74 Floating: tin cuối không bị che',Math.max(0,rect(last).bottom-rect(frame).top+12),0);if(shown(jump))check('G75 Floating: nút xuống cuối không bị che',Math.max(0,rect(jump).bottom-rect(frame).top),0)}else{overlap('G47 Nội dung / vùng gõ',messages,frame);check('G48 Khoảng hở nội dung / vùng gõ',rect(frame).top,rect(messages).bottom)}}
+const chat=app.querySelector('.chat-view'),frame=app.querySelector('.composer-frame');if(shown(chat)&&shown(frame)&&shown(messages)){if(document.documentElement.dataset.floating==='1'){check('G47 Floating: đáy cuộn / đáy frame',rect(messages).bottom,rect(frame).bottom);const threadGap=parseFloat(getComputedStyle(messages).getPropertyValue('--thread-composer-gap'))||12;check('G48 Floating: reserve đủ',Math.max(0,rect(frame).height+threadGap-parseFloat(getComputedStyle(messages).paddingBottom)),0);const last=messages.lastElementChild;if(last&&nearBottom())check('G74 Floating: tin cuối không bị che',Math.max(0,rect(last).bottom-rect(frame).top+threadGap),0);if(shown(jump))check('G75 Floating: nút xuống cuối không bị che',Math.max(0,rect(jump).bottom-rect(frame).top),0)}else{overlap('G47 Nội dung / vùng gõ',messages,frame);check('G48 Khoảng hở nội dung / vùng gõ',rect(frame).top,rect(messages).bottom)}}
 for(const pair of messages.querySelectorAll('.bill-pair')){if(!shown(pair))continue;const [left,right]=pair.children;if(!shown(left)||!shown(right))continue;const stacked=rect(right).top>rect(left).top+1;check('G49 Bill chiều rộng hai vùng',rect(left).width,rect(right).width);if(stacked){check('G50 Bill trục trái',rect(left).left,rect(right).left);inside('G50 Bill cột trên',pair,left);inside('G50 Bill cột dưới',pair,right)}else check('G50 Bill trục trên',rect(left).top,rect(right).top);const img=left.querySelector('img'),card=right.querySelector('.business-card');if(shown(img)&&shown(card)){if(!stacked)check('G51 Bill ảnh / kết quả trục trên',rect(img).top,rect(card).top);inside('G52 Bill ảnh trong vùng',left,img);inside('G53 Bill kết quả trong vùng',right,card);overlap('G54 Bill hai vùng không chồng',left,right);for(const row of card.querySelectorAll('.business-row')){for(const child of row.children)inside('G55 Bill trường trong dòng',row,child)}for(const btn of card.querySelectorAll('.bill-actions button'))inside('G56 Bill nút trong vùng',card,btn)}}
 for(const pair of messages.querySelectorAll('.bill-pair')){if(!shown(pair))continue;const right=pair.children[1];for(const card of right.querySelectorAll('.business-card')){if(!shown(card))continue;check('G57 Bill thẻ cùng chiều rộng cột',rect(card).width,rect(right).width);inside('G58 Bill thẻ trong cột',right,card);for(const row of card.querySelectorAll('.business-row'))for(const child of row.children)inside('G59 Bill trường không tràn',row,child);for(const btn of card.querySelectorAll('button'))inside('G60 Bill nút không tràn',card,btn)}}for(const wrap of messages.querySelectorAll('.bill-reconcile')){if(!shown(wrap))continue;const body=wrap.querySelector('.bill-reconcile-body'),card=body.querySelector('.business-card'),actions=body.querySelector('.bill-actions');inside('G61 Đối soát vùng nội dung',wrap,body);check('G62 Đối soát trục trái thẻ/nút',rect(card).left,rect(actions).left);check('G63 Đối soát trục phải thẻ/nút',rect(card).right,rect(actions).right);for(const row of card.querySelectorAll('.business-row'))for(const child of row.children)inside('G64 Đối soát trường không tràn',row,child);for(const btn of actions.querySelectorAll('button'))inside('G65 Đối soát nút không tràn',actions,btn)}
 for(const group of messages.querySelectorAll('.bill-actions')){if(!shown(group))continue;for(const btn of group.querySelectorAll('button')){if(!shown(btn))continue;const s=getComputedStyle(btn);check('G66 Nút căn giữa',s.textAlign==='center'&&s.justifyContent==='center'&&s.alignItems==='center'?0:1,0);check('G67 Nút cùng chiều rộng',rect(btn).width,group.clientWidth-parseFloat(getComputedStyle(group).paddingLeft)-parseFloat(getComputedStyle(group).paddingRight));check('G68 Nút đủ vùng chạm',Math.min(44,rect(btn).height),44)}}

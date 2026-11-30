@@ -54,7 +54,8 @@ jobs:
           for path in (expected['entry'],expected['billEntry'],expected['snapshot']):
               assert blob(open(path,'rb').read())==expected['gitBlobSha'],path
           assert open(expected['keyboardProbe'],'rb').read()
-          release=git('log','-1','--format=%H','--','version.json')
+          # Select the version transition on main, not a feature-branch commit.
+          release=git('log','--first-parent','-1','--format=%H','--','version.json')
           prs=api('/commits/'+release+'/pulls?per_page=100')
           matches=[]
           for p in prs:
