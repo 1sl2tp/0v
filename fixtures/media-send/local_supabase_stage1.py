@@ -382,7 +382,7 @@ from public, anon, authenticated;
 
 """)
 e5_admin,e5_contact,e5_room,e5_other=(str(uuid.uuid4()) for _ in range(4))
-sql("insert into ci_media_private.e5_accounts(id,auth_user_id,role) values("+"("+",".join(map(q,(e5_admin,a,"admin")))+"),("+",".join(map(q,(e5_contact,b,"user")))+"); insert into ci_media_private.e5_conversations values("+",".join(map(q,(e5_room,e5_admin,e5_contact)))+")")
+sql("insert into ci_media_private.e5_accounts(id,auth_user_id,role) values ("+",".join(map(q,(e5_admin,a,"admin")))+"),("+",".join(map(q,(e5_contact,b,"user")))+"); insert into ci_media_private.e5_conversations values("+",".join(map(q,(e5_room,e5_admin,e5_contact)))+")")
 assert e5_admin!=a and e5_contact!=b
 def e5_claims(token, actor):
     assert js("/auth/v1/user",token)["id"]==actor
