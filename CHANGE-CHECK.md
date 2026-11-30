@@ -1288,3 +1288,7 @@ PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46
 
 ## v13.301 candidate — MOBILE-MEDIA-VIEW-02
 - E0 source: index fdfce03, lines 1060/1082/1334, two user screenshots. Patch confined to Media viewer fit CSS/paint and Message focus presentation; native focus cause not yet reproduced. Existing Popup/Scroll, data/cache, SQL, ledger and keyboard owners unchanged. RULES updated before release, Astryx Stack and Adobe selection source read. No local browser/audit-design execution available in this connector; CI and native device pending. Technical bill mirror and version snapshot synchronized for release gate, no bill-specific change. Rollback v13.300. Coordinate #276 candidate version before its later release.
+
+
+## v13.302 candidate — MOBILE-MEDIA-VIEW-03
+- User screenshot redirects priority to photo navigation/save/share. Main dffa981; #276 ebb9631 previously 7/7, diverged 5 commits, not modified. Separate UI candidate, ready-room snapshot, existing Popup/Media/Scroll/lease, local export only, added large PNG and mocked OS export tests. No native proof or new download timing. KB4 4/4 exact vs main; no SQL/backend/ledger/send changes. CI/Pages pending; rollback v13.301. Coordinate #276 version after this release.

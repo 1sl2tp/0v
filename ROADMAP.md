@@ -728,3 +728,7 @@ User reports message edge too close to composer. E0 source audit v13.299 dba988a
 
 ## PAGES-ACCEPTED-MAIN-02 — first-parent release provenance (2026-11-30)
 PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46340271353 job 141590022533 failed at expected exactly one owner merged PR for manifest commit. GitHub path history for version.json returns 8136b04 (feature commit), while /commits/905d9ff/pulls identifies exactly owner PR #340. Correct git log to --first-parent so the main version transition is selected for both merge and squash. Retain all owner, exact head 5/5, public bytes, source freshness and rollback gates. No runtime/version/snapshot/KB4/backend/SQL/ledger changes. Existing main v13.300 not yet publicly verified. Recovery PR inspect, merge and HTTP proof pending. Rollback workflow only if regression; no runtime rollback implied.
+
+
+## v13.302 candidate — MOBILE-MEDIA-VIEW-03
+- User screenshot redirects priority to photo navigation/save/share. Main dffa981; #276 ebb9631 previously 7/7, diverged 5 commits, not modified. Separate UI candidate, ready-room snapshot, existing Popup/Media/Scroll/lease, local export only, added large PNG and mocked OS export tests. No native proof or new download timing. KB4 4/4 exact vs main; no SQL/backend/ledger/send changes. CI/Pages pending; rollback v13.301. Coordinate #276 version after this release.
