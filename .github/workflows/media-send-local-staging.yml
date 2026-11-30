@@ -11,7 +11,7 @@ concurrency:
 jobs:
   local-services:
     if: github.repository == '1sl2tp/0v' && github.ref == 'refs/heads/staging/media-send-local-a43d2109' && github.event.repository.private == false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
