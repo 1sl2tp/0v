@@ -6,6 +6,8 @@ const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[S
 async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
 async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
 const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
 const room='30000000-0000-4000-8000-000000000001';
 // All membership, message, manifest, asset and file reads are real authenticated
 // local HTTP calls. Only the legacy RPC response shape and room label are adapters.
@@ -15,7 +17,7 @@ function adapter(conf){
  const headers={apikey:key,Authorization:'Bearer '+token};
  const fetchLocal=async(path,blob=false)=>{
   if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
-  const family=path.split('/').slice(1,4).join('/');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
   let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
   f.trace.push({family,status:r.status});
   if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
@@ -25,7 +27,7 @@ function adapter(conf){
  const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==account)throw Error('wrong identity');return u};
  const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
  const messageRows=async()=>fetchLocal('/rest/v1/ci_media_message?select=*&body=eq.'+encodeURIComponent(label)+'&order=created_at.asc');
- async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return (await messageRows()).map(m=>({id:m.id,conversation_id:room,sender_account_id:m.actor,created_at:m.created_at,body:m.body}))}
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return (await messageRows()).map(m=>({id:m.id,conversation_id:room,sender_account_id:m.actor,created_at:new Date(m.created_at).toISOString(),body:m.body}))}
  async function assets(){
   if(!await member())throw {code:'42501',message:'permission denied'};
   const out=[];
@@ -61,7 +63,7 @@ function adapter(conf){
     if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
     if(args.p_kind==='directory'){
      if(!await member())return {account_id:account,contacts:[]};
-     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?.created_at||new Date(0).toISOString(),read_ack_supported:false,unread_count:0,has_unread:false}]}
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
     }
     if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
    }
