@@ -1,4 +1,6 @@
 # RULE — CHAT CRM 0v
+
+**DEV-SPEED-01 A/B (#330/#331, 29/11):** CI chạy song song 4/4 + Bank PASS ở 4c443b9; wall 452s so với 656s đối chứng khác head (-31.1%), runner 756s vs 656s. Playwright 1.65.1: npm/browser cold MISS cả hai; browser cache saved, WebKit saved npm. Pin version đã đo, warm CI chưa có kết quả. Đồng bộ main f5cfda1 (#329 merged 3/3), giữ Pages package và cổng publish duy nhất. B: kiểm tra latest attempt exact head/base/PR, bắt buộc API/Bank + Scroll/Delta/Focused khi index thay đổi, chặn workflow lạ/thiếu/lỗi/skip/cancel; KB4 so nguyên văn với main, index/bill/snapshot parity, strict active main ruleset audit+bank trước merge, kiểm tra merge parents trước deploy. Offline gate tests không gọi GitHub. Auto-release mới chưa kích hoạt, cần admin cấu hình strict ruleset không bypass và xác minh Pages Source/HTTP. Không đổi runtime/version/backend/SQL/sổ thu.
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
 ## 00. Chỉ mục rule đang có hiệu lực (v13.302)

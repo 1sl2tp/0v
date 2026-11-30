@@ -1,5 +1,7 @@
 # Tiến trình hoàn thiện CHAT CRM 0v
 
+**DEV-SPEED-01 A/B (#330/#331, 29/11):** CI chạy song song 4/4 + Bank PASS ở 4c443b9; wall 452s so với 656s đối chứng khác head (-31.1%), runner 756s vs 656s. Playwright 1.65.1: npm/browser cold MISS cả hai; browser cache saved, WebKit saved npm. Pin version đã đo, warm CI chưa có kết quả. Đồng bộ main f5cfda1 (#329 merged 3/3), giữ Pages package và cổng publish duy nhất. B: kiểm tra latest attempt exact head/base/PR, bắt buộc API/Bank + Scroll/Delta/Focused khi index thay đổi, chặn workflow lạ/thiếu/lỗi/skip/cancel; KB4 so nguyên văn với main, index/bill/snapshot parity, strict active main ruleset audit+bank trước merge, kiểm tra merge parents trước deploy. Offline gate tests không gọi GitHub. Auto-release mới chưa kích hoạt, cần admin cấu hình strict ruleset không bypass và xác minh Pages Source/HTTP. Không đổi runtime/version/backend/SQL/sổ thu.
+
 **Mốc gốc:** v13.163 — 335ee17249d061ebec9aa6656204572c1e70aecb; index blob 71461d93541241b9fa8b3aa365056582ee3c4c18. Ngày 26/11/2026 (VN).
 **Mục tiêu:** hoàn thiện theo hệ thống cha–con; không tạo API mới nếu owner hiện có giải quyết được.
 **Bước đang chạy:** P03-LIVE — 0v trở thành CHAT CRM thật (user xác nhận không quay lại CHAT cũ); P01 tiếp tục theo nhu cầu UI nhưng không chặn chức năng live.
