@@ -55,6 +55,21 @@ async function designPixelEvidence(pg,targets){
  }catch(e){return {status:'unknown: screenshot/decode failed',reason:String(e).slice(0,200),samples:[]}}
 }
 
+
+async function designPixelCalibration(pg){
+ const page=await pg.context().newPage();
+ try{
+  await page.setContent('<style>body{margin:0;background:white} .identity b{display:inline-block;font: bold 24px Arial;padding:8px;text-shadow:none} #p1{background:white;color:black} #p2{background:#bbb;color:#777} #p3{background:linear-gradient(rgba(255,255,255,.5),rgba(255,255,255,.5)),black;color:black}</style><div class="contact"><div class="identity"><b id="p1">TEST</b><b id="p2">TEST</b><b id="p3">TEST</b></div></div>');
+  const targets=await page.evaluate(()=>['p1','p2','p3'].map((id,index)=>{const e=document.getElementById(id),r=document.createRange();r.selectNodeContents(e);const b=r.getBoundingClientRect(),fg=index===1?[119,119,119,1]:[0,0,0,1];return {owner:'calibration',selector:'#'+id,index,foreground:fg,threshold:4.5,boxes:[[b.left,b.top,b.right,b.bottom]],pixelEligible:true}}));
+  const proof=await designPixelEvidence(page,targets);
+  console.log('UI-DESIGN-SYSTEM-01 E1 pixel calibration',JSON.stringify(proof));
+  assert.equal(proof.samples.length,3);const [white,low,alpha]=proof.samples;
+  assert(white.count>0&&white.unstable===0&&Math.abs(white.min-21)<.01,JSON.stringify(white));
+  assert(low.count>0&&low.unstable===0&&low.min<4.5&&low.candidateBelow,JSON.stringify(low));
+  assert(alpha.count>0&&alpha.unstable===0&&alpha.min>5&&alpha.max<5.5,JSON.stringify(alpha));
+ }finally{await page.close()}
+}
+
 async function collectMobileGeometry(pg,engine,width,state){
  const result=await pg.evaluate(({state})=>{
   const G=window.__fixtureGeometry,app=document.querySelector('#app'),v=visualViewport,viewport={left:v.offsetLeft,top:v.offsetTop,right:v.offsetLeft+v.width,bottom:v.offsetTop+v.height},shown=e=>!!e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden',num=v=>Number.parseFloat(v)||0,checks=[],coverage=[],raw={},details=[],missing=[];
@@ -168,7 +183,7 @@ async function collectMobileGeometry(pg,engine,width,state){
   for(const x of checks.filter(x=>x.delta===null||x.delta>1))finding('GEO-CANDIDATE','Geometry',x.id,0,x.delta,1,'P1');
   audit.summary={paint:audit.paint.length,findings:audit.findings.length,unknown:audit.unknown.length};audit.scope='intercepted synthetic fixture; no screenshot pixel contrast or native device claim';
   audit.designE1=design;const extra=state.startsWith('e0b-'),original=extra?{skipped:'legacy baseline mutates DOM; E0b is read-only'}:window.__fixtureGeoAudit();return {deep,unslop:audit,state,mode:matchMedia('(display-mode:standalone)').matches?'standalone':'browser',keyboard:app.dataset.keyboard,composerMode:c?.dataset.mode,viewport,safe,coverage,raw,details,missing,checks,issues:checks.filter(x=>x.delta===null||x.delta>1),original};
- },{state});assert(result.coverage.includes('shell')&&result.checks.some(c=>c.id==='shell-viewport')&&result.details.length>0);if(state==='contacts')assert(result.coverage.filter(k=>k.startsWith('top-control-')).length>=3);if(state==='popup')assert(result.coverage.includes('popup'));assert(result.original.skipped||result.original.error||Array.isArray(result.original.checks));if(!result.original.skipped&&!result.original.error){const revised=result.original.checks.filter(c=>/^(G08 |G10 |G11 |Mép phải nội dung \/ hàng|Mép phải tên \/ cột giờ)/.test(c.name));console.log('GEO-MOBILE-02 E1 revised '+engine+' '+width+' '+state,JSON.stringify({count:revised.length,issues:revised.filter(c=>!Number.isFinite(c.delta)||c.delta>1)}));assert(revised.length>0)}assert(result.unslop.coverage.some(x=>x.owner==='Layout'&&x.count>0)&&result.unslop.paint.length>0&&result.unslop.geometry===result.checks.length);const {unslop,...geo}=result;const design=unslop.designE1;delete unslop.designE1;assert(Object.values(design.controls).every(Boolean),JSON.stringify(design.controls));assert.equal(design.targets.length,unslop.unknown.length);design.pixels=await designPixelEvidence(pg,design.targets);console.log('UI-DESIGN-SYSTEM-01 E1 '+engine+' '+width+' '+state,JSON.stringify(design));console.log('UI-UNSLOP-01 E0 '+engine+' '+width+' '+state,JSON.stringify(unslop));console.log('GEO-MOBILE-02 E0 '+engine+' '+width+' '+state,JSON.stringify(geo));return result;
+ },{state});assert(result.coverage.includes('shell')&&result.checks.some(c=>c.id==='shell-viewport')&&result.details.length>0);if(state==='contacts')assert(result.coverage.filter(k=>k.startsWith('top-control-')).length>=3);if(state==='popup')assert(result.coverage.includes('popup'));assert(result.original.skipped||result.original.error||Array.isArray(result.original.checks));if(!result.original.skipped&&!result.original.error){const revised=result.original.checks.filter(c=>/^(G08 |G10 |G11 |Mép phải nội dung \/ hàng|Mép phải tên \/ cột giờ)/.test(c.name));console.log('GEO-MOBILE-02 E1 revised '+engine+' '+width+' '+state,JSON.stringify({count:revised.length,issues:revised.filter(c=>!Number.isFinite(c.delta)||c.delta>1)}));assert(revised.length>0)}assert(result.unslop.coverage.some(x=>x.owner==='Layout'&&x.count>0)&&result.unslop.paint.length>0&&result.unslop.geometry===result.checks.length);const {unslop,...geo}=result;const design=unslop.designE1;delete unslop.designE1;assert(Object.values(design.controls).every(Boolean),JSON.stringify(design.controls));assert.equal(design.targets.length,unslop.unknown.length);if(state==='contacts'&&width===320)await designPixelCalibration(pg);design.pixels=await designPixelEvidence(pg,design.targets);console.log('UI-DESIGN-SYSTEM-01 E1 '+engine+' '+width+' '+state,JSON.stringify(design));console.log('UI-UNSLOP-01 E0 '+engine+' '+width+' '+state,JSON.stringify(unslop));console.log('GEO-MOBILE-02 E0 '+engine+' '+width+' '+state,JSON.stringify(geo));return result;
 }
 async function cacheFirstPriorityProof(){
  const html=require('node:fs').readFileSync('index.html','utf8'),start=html.indexOf('const auditBlobCache='),end=html.indexOf(' async function downloadLiveMedia',start);assert(start>=0&&end>start);
