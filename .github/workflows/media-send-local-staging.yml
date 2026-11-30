@@ -1,0 +1,64 @@
+name: MEDIA-SEND local stack staging E1
+on:
+  push:
+    branches: ['staging/media-send-local-a43d2109']
+    paths: ['.github/workflows/media-send-local-staging.yml','fixtures/media-send/local_supabase_stage1.py']
+permissions:
+  contents: read
+concurrency:
+  group: media-send-local-staging
+  cancel-in-progress: false
+jobs:
+  local-services:
+    if: github.repository == '1sl2tp/0v' && github.ref == 'refs/heads/staging/media-send-local-a43d2109' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify base and scope
+        run: |
+          set -euo pipefail
+          base=a43d2109ac671287efa839168eb6b8a91c57d240
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --name-only "$base" HEAD | while read -r f; do
+            case "$f" in .github/workflows/media-send-local-staging.yml|fixtures/media-send/local_supabase_stage1.py) ;; *) echo "Unexpected changed path"; exit 1;; esac
+          done
+          docker info >/dev/null
+          command -v psql >/dev/null
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: supabase/setup-cli@v3
+        with:
+          version: '2.122.0'
+      - name: Prepare disposable stack
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/media-local"
+          cd "$RUNNER_TEMP/media-local"
+          supabase --version
+          supabase init --help >/dev/null
+          supabase start --help >/dev/null
+          supabase stop --help >/dev/null
+          supabase init
+          # No repository migrations, no link, no access token, no production secrets.
+          supabase start > "$RUNNER_TEMP/media-local-start.log" 2>&1 || { echo "Local stack failed to start (no credentials logged)"; exit 1; }
+          python -m pip install --only-binary=:all: -r "$GITHUB_WORKSPACE/fixtures/media-send/requirements.lock"
+      - name: Real AAL2, private Storage ticket, byte verification and revoke
+        env:
+          MEDIA_LOCAL_CI: '1'
+        run: |
+          cd "$RUNNER_TEMP/media-local"
+          python "$GITHUB_WORKSPACE/fixtures/media-send/local_supabase_stage1.py"
+      - name: Destroy isolated stack
+        if: always()
+        run: |
+          if [ -d "$RUNNER_TEMP/media-local/supabase" ]; then
+            cd "$RUNNER_TEMP/media-local"
+            supabase stop --no-backup >/dev/null 2>&1
+          fi
+          rm -f "$RUNNER_TEMP/media-local-start.log"
+          rm -rf "$RUNNER_TEMP/media-local"
