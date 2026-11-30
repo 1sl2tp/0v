@@ -11,17 +11,19 @@ const room='30000000-0000-4000-8000-000000000001';
 // local HTTP calls. Only the legacy RPC response shape and room label are adapters.
 function adapter(conf){
  const {key,token,account,peer,room,label,origin}=conf;
- const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0};
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
  const headers={apikey:key,Authorization:'Bearer '+token};
  const fetchLocal=async(path,blob=false)=>{
   if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
-  const r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'});
+  const family=path.split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
   if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
   return blob?r.blob():r.json();
  };
  const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+account);return rows.length===1&&rows[0].actor===account};
  const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==account)throw Error('wrong identity');return u};
- const wrap=async(fn)=>{try{return {data:await fn(),error:null}}catch(e){return {data:null,error:e}}};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
  const messageRows=async()=>fetchLocal('/rest/v1/ci_media_message?select=*&body=eq.'+encodeURIComponent(label)+'&order=created_at.asc');
  async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return (await messageRows()).map(m=>({id:m.id,conversation_id:room,sender_account_id:m.actor,created_at:m.created_at,body:m.body}))}
  async function assets(){
@@ -38,9 +40,9 @@ function adapter(conf){
  const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
  let client;
  window.supabase={createClient:()=>client||=( {
-  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}})),mfa:{
-   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}}),
-   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}))
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
   }},
   channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
    const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
@@ -53,13 +55,13 @@ function adapter(conf){
   storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
    info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media/'+path,true);f.downloads++;f.bytes+=b.size;return b})
   }}},
-  rpc:(name,args={})=>wrap(async()=>{
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
    if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
    if(name==='v0_admin_read'){
     if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
     if(args.p_kind==='directory'){
      if(!await member())return {account_id:account,contacts:[]};
-     const m=(await messageRows()).at(-1);return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?.created_at||new Date(0).toISOString(),read_ack_supported:false,unread_count:0,has_unread:false}]}
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?.created_at||new Date(0).toISOString(),read_ack_supported:false,unread_count:0,has_unread:false}]}
     }
     if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
    }
@@ -72,7 +74,7 @@ function adapter(conf){
    }
    if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
    throw Error('unexpected fixture RPC');
-  })
+  },'rpc:'+name+':'+(args.p_kind||''))
  })};
 }
 (async()=>{
@@ -84,7 +86,7 @@ function adapter(conf){
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
     const conf={key,token:tokens[i],account:users[i],peer:users[1-i],room,label,origin};
     const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
-    const p=await context.newPage();pages.push(p);
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
     await context.route('**/*',r=>{
      const u=new URL(r.request().url());
      if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
@@ -95,7 +97,7 @@ function adapter(conf){
     });
     await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
     await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
-    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click();
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
     await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
    }
    const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
