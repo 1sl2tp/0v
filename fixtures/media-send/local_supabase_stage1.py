@@ -307,3 +307,8 @@ finally:
     if browser_paths: req("/storage/v1/object/ci-media",SERVICE,"DELETE",{"prefixes":browser_paths})
     assert sql("select count(*) from storage.objects where bucket_id='ci-media'")=="0"
     print("LOCAL BROWSER STORAGE CLEANUP PASS",flush=True)
+
+
+# E4 starts only after the unchanged E1–E3 proof.
+from local_composer_e4 import run as run_composer_e4
+run_composer_e4(globals())

@@ -1,8 +1,8 @@
-name: MEDIA-SEND local stack staging E1-E3
+name: MEDIA-SEND local stack staging E1-E4
 on:
   push:
     branches: ['staging/media-send-local-a43d2109']
-    paths: ['.github/workflows/media-send-local-staging.yml','fixtures/media-send/local_supabase_stage1.py','tests/media-send-local-browser.cjs']
+    paths: ['.github/workflows/media-send-local-staging.yml','fixtures/media-send/local_supabase_stage1.py','tests/media-send-local-browser.cjs','tests/media-send-local-composer.cjs','fixtures/media-send/local_composer_e4.py']
 permissions:
   contents: read
 concurrency:
@@ -24,7 +24,7 @@ jobs:
           base=a43d2109ac671287efa839168eb6b8a91c57d240
           git merge-base --is-ancestor "$base" HEAD
           git diff --name-only "$base" HEAD | while read -r f; do
-            case "$f" in .github/workflows/media-send-local-staging.yml|fixtures/media-send/local_supabase_stage1.py|tests/media-send-local-browser.cjs) ;; *) echo "Unexpected changed path"; exit 1;; esac
+            case "$f" in .github/workflows/media-send-local-staging.yml|fixtures/media-send/local_supabase_stage1.py|tests/media-send-local-browser.cjs|tests/media-send-local-composer.cjs|fixtures/media-send/local_composer_e4.py) ;; *) echo "Unexpected changed path"; exit 1;; esac
           done
           docker info >/dev/null
           command -v psql >/dev/null
@@ -66,6 +66,10 @@ jobs:
           # No repository migrations, no link, no access token, no production secrets.
           supabase start > "$RUNNER_TEMP/media-local-start.log" 2>&1 || { echo "Local stack failed to start (no credentials logged)"; exit 1; }
           python -m pip install --only-binary=:all: -r "$GITHUB_WORKSPACE/fixtures/media-send/requirements.lock"
+      - name: Validate E4 fixture syntax
+        run: |
+          node --check tests/media-send-local-composer.cjs
+          python -m py_compile fixtures/media-send/local_composer_e4.py
       - name: Real Auth Storage atomic batch Realtime and 0v browser cache
         env:
           MEDIA_LOCAL_CI: '1'
