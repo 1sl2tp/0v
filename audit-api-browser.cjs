@@ -57,8 +57,10 @@ async function designPixelEvidence(pg,targets){
 
 
 async function designPixelCalibration(pg){
- const page=await pg.context().newPage();
+ const browser=pg.context().browser();assert(browser,'calibration requires browser');
+ const context=await browser.newContext({viewport:{width:320,height:120},deviceScaleFactor:1});
  try{
+  const page=await context.newPage();
   await page.setContent('<style>body{margin:0;background:white} .identity b{display:inline-block;font: bold 24px Arial;padding:8px;text-shadow:none} #p1{background:white;color:black} #p2{background:#bbb;color:#777} #p3{background:linear-gradient(rgba(255,255,255,.5),rgba(255,255,255,.5)),black;color:black}</style><div class="contact"><div class="identity"><b id="p1">TEST</b><b id="p2">TEST</b><b id="p3">TEST</b></div></div>');
   const targets=await page.evaluate(()=>['p1','p2','p3'].map((id,index)=>{const e=document.getElementById(id),r=document.createRange();r.selectNodeContents(e);const b=r.getBoundingClientRect(),fg=index===1?[119,119,119,1]:[0,0,0,1];return {owner:'calibration',selector:'#'+id,index,foreground:fg,threshold:4.5,boxes:[[b.left,b.top,b.right,b.bottom]],pixelEligible:true}}));
   const proof=await designPixelEvidence(page,targets);
@@ -67,7 +69,7 @@ async function designPixelCalibration(pg){
   assert(white.count>0&&white.unstable===0&&Math.abs(white.min-21)<.01,JSON.stringify(white));
   assert(low.count>0&&low.unstable===0&&low.min<4.5&&low.candidateBelow,JSON.stringify(low));
   assert(alpha.count>0&&alpha.unstable===0&&alpha.min>5&&alpha.max<5.5,JSON.stringify(alpha));
- }finally{await page.close()}
+ }finally{await context.close()}
 }
 
 async function collectMobileGeometry(pg,engine,width,state){
