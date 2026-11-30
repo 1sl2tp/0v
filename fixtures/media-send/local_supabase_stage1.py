@@ -1019,15 +1019,372 @@ def e5_expect(label,batch,error,change="",legacy=False):
     sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
     assert e5_counts()==old
     print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
 e5_paths=[]
 try:
     for n in range(1,9):
         batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
         e5_expect("unverified-"+str(n),batch,"media_proof_required")
-        e5_attest(batch); before=e5_counts()
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
         with ThreadPoolExecutor(max_workers=2) as ex:
             first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
         assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
         assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
         assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
         e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
