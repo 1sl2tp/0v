@@ -14,7 +14,12 @@ const sdk='('+function(admin,peer,room,ids){
  const assets=[1,2].map(i=>({id:'50000000-0000-4000-8000-00000000000'+i,message_id:ids[i],kind:'image',mime_type:i===1?'image/png':'image/jpeg',storage_key:'fixture/image'+i+(i===1?'.png':'.jpg'),width_px:i===1?1200:1800,height_px:i===1?1800:1200,sort_index:0}));
  const f=window.fixture={seen:[],downloads:0,bytes:0,metadata:0,batches:0,confirmed:true,callbacks:[],revoked:false};
  window.fixtureApply=({message,media,revoked=false},wake=true)=>{f.revoked=revoked;if(message&&!messages.some(m=>m.id===message.id)){messages.push(message);assets.push(...media)}if(wake)for(const cb of f.callbacks)cb({eventType:'INSERT',new:message||{}})};
- if(window.__fixtureInitial)window.fixtureApply(window.__fixtureInitial,false);
+ // Fixture authority is test-only and survives reload independently of the SDK resource cache.
+ // The app never reads this key; no snapshot, image bytes or credentials are stored here.
+ const authorityKey='__0v_ci_two_context_authority';
+ const authority=JSON.parse(sessionStorage.getItem(authorityKey)||'null');
+ if(authority)window.fixtureApply(authority,false);
+ f.authority=()=>({messages:messages.length,assets:assets.length,batch:messages.some(m=>m.id==='40000000-0000-4000-8000-000000000005'),revoked:f.revoked});
  window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin}}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')f.callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){f.callbacks=[]},storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {async info(key){if(f.revoked)return {error:{statusCode:'403'}};if(!assets.some(a=>a.storage_key===key))throw Error('wrong image');f.metadata++;if(f.parityMode==='deny')return {error:{statusCode:'403'}};if(f.parityMode==='missing')return {data:{}};if(f.parityMode==='hold')await new Promise(resolve=>window.fixtureReleaseParity=resolve);return {data:{metadata:{eTag:(f.parityMode==='mismatch'?'different-':'fixture-')+key}}}},async download(key){if(f.revoked)throw Error('permission denied');const asset=assets.find(a=>a.storage_key===key);if(!asset)throw Error('wrong image');f.downloads++;const canvas=document.createElement('canvas');canvas.width=asset.width_px;canvas.height=asset.height_px;const ctx=canvas.getContext('2d');for(let y=0;y<canvas.height;y+=16){ctx.fillStyle='rgb('+((y*13)%256)+','+((y*7)%256)+','+((y*3)%256)+')';ctx.fillRect(0,y,canvas.width,16)}const data=await new Promise(resolve=>canvas.toBlob(resolve,asset.mime_type,.85));if(!data||data.type!==asset.mime_type)throw Error('fixture encoding');canvas.width=0;canvas.height=0;f.bytes+=data.size;return {data}}}}},async rpc(name,args){
  if(name==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
  if(name==='v0_admin_read'){if(args.p_kind==='session')return {data:{account_id:admin,role:'admin'}};if(args.p_kind==='directory')return {data:{account_id:admin,contacts:f.revoked?[]:[{id:peer,display_name:'Hội thoại cache mẫu',conversation_id:room,contact_group:'other',preview_text:messages.at(-1).body,latest_at:messages.at(-1).created_at,read_ack_supported:true,last_read_at:f.confirmed?at(3):at(0),unread_count:f.confirmed?0:3,has_unread:!f.confirmed}]}};if(args.p_kind==='thread'&&args.p_conversation_id===room)return f.revoked?{error:{code:'42501',message:'permission denied'}}:{data:{account_id:admin,messages}}}
@@ -37,42 +42,42 @@ const sdk='('+function(admin,peer,room,ids){
   const m=document.querySelector('#messages'),a=document.querySelector('#app'),f=window.fixture,stats=window.crmCacheStats?.();
   const inv=await Promise.race([new Promise(resolve=>{const req=indexedDB.open('0v-image-cache-v1',1);req.onupgradeneeded=()=>{req.transaction.abort();resolve({missing:true})};req.onerror=()=>resolve({error:req.error?.name});req.onsuccess=()=>{const db=req.result;try{const q=db.transaction('images').objectStore('images').getAll();q.onsuccess=()=>{const records=q.result;db.close();resolve({count:records.length,images:records.filter(x=>x.rev!=='package-v1').length,package:records.filter(x=>x.rev==='package-v1').map(x=>({size:x.size,expired:x.expires<=Date.now()}))})};q.onerror=()=>{db.close();resolve({error:q.error?.name})}}catch(e){db.close();resolve({error:e.name})}}}),new Promise(resolve=>setTimeout(()=>resolve({timeout:true}),1500))]);
   let view=null;try{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');view=v?{screen:v.screen,contactPresent:!!v.contact,pinned:v.bottom}:null}catch{}
-  return {screen:a?.dataset.screen,hidden:document.hidden,focus:document.hasFocus(),composerInert:document.querySelector('#composer')?.inert,bootVisible:!!document.querySelector('#liveBoot')&&!document.querySelector('#liveBoot').hidden,bootError:!!document.querySelector('[data-boot-error]'),view,contactCount:document.querySelectorAll('#contacts .contact').length,rows:m?.querySelectorAll('[data-live-message-id]').length,batch:!!m?.querySelector('[data-live-message-id="'+batchId+'"]'),tiles:[...m?.querySelectorAll('[data-image-state]')||[]].map(x=>({state:x.dataset.imageState,phase:x.dataset.imagePhase,complete:x.querySelector('img')?.complete,width:x.querySelector('img')?.naturalWidth})),fixture:f?{downloads:f.downloads,bytes:f.bytes,batches:f.batches,callbacks:f.callbacks.length,revoked:f.revoked}:null,cache:stats?{rpc:stats.rpc,durableHits:stats.durableHits,durableMisses:stats.durableMisses,durableWrites:stats.durableWrites,packageWrites:stats.packageWrites,packageRestores:stats.packageRestores,packageErrors:stats.packageErrors,localMisses:stats.localMisses,phases:stats.activeImagePhases}:null,inventory:inv};
+  return {screen:a?.dataset.screen,hidden:document.hidden,focus:document.hasFocus(),composerInert:document.querySelector('#composer')?.inert,bootVisible:!!document.querySelector('#liveBoot')&&!document.querySelector('#liveBoot').hidden,bootError:!!document.querySelector('[data-boot-error]'),view,contactCount:document.querySelectorAll('#contacts .contact').length,rows:m?.querySelectorAll('[data-live-message-id]').length,batch:!!m?.querySelector('[data-live-message-id="'+batchId+'"]'),tiles:[...m?.querySelectorAll('[data-image-state]')||[]].map(x=>({state:x.dataset.imageState,phase:x.dataset.imagePhase,complete:x.querySelector('img')?.complete,width:x.querySelector('img')?.naturalWidth})),fixture:f?{downloads:f.downloads,bytes:f.bytes,batches:f.batches,callbacks:f.callbacks.length,revoked:f.revoked,authority:f.authority?.()}:null,cache:stats?{rpc:stats.rpc,durableHits:stats.durableHits,durableMisses:stats.durableMisses,durableWrites:stats.durableWrites,packageWrites:stats.packageWrites,packageRestores:stats.packageRestores,packageErrors:stats.packageErrors,localMisses:stats.localMisses,phases:stats.activeImagePhases}:null,inventory:inv};
  },{account:admin,batchId});
  (async()=>{for(const engine of [chromium,webkit]){const browser=await engine.launch();try{
-  const devices=[];let committed=false;const revoked=[false,false];
+  const devices=[];const authorityKey='__0v_ci_two_context_authority';
   for(let i=0;i<2;i++){
    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
    const p=await context.newPage();devices.push(p);p.on('pageerror',e=>console.error('TWO-CONTEXT pageerror',engine.name(),i,e.name));
    await p.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
-   await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:'window.__fixtureInitial='+JSON.stringify({...(committed?batch:{}),revoked:revoked[i]})+';'+sdk}));
+   await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk}));
    await p.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
    await p.goto(origin+'?live=1&cachecheck=1&metabatch=1&cacheparity=1&apicheck=1');
    await p.locator('#contacts').getByText('Hội thoại cache mẫu',{exact:true}).click();
    await p.waitForFunction(()=>fixture.callbacks.length===1&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert&&document.querySelectorAll('#messages [data-image-state=ready] img').length===2,{},{timeout:30000});
    assert.equal(await p.locator(selector).count(),0);
   }
-  committed=true;
   const proof=[];
   for(const p of devices){
    await p.bringToFront();
    const before=await stats(p);const at=Date.now();
-   await p.evaluate(b=>fixtureApply(b),batch);await ready(p,2);
+   await p.evaluate(({key,b})=>{sessionStorage.setItem(key,JSON.stringify(b));fixtureApply(b)},{key:authorityKey,b:batch});await ready(p,2);
    const readyMs=Date.now()-at,after=await stats(p);assert.equal(await p.locator(selector).count(),1);assert.equal(after.downloads-before.downloads,2);
    await p.evaluate(b=>{fixtureApply(b);fixtureApply(b)},batch);
    await p.waitForTimeout(600);await ready(p,2);const repeated=await stats(p);
    assert.equal(await p.locator(selector).count(),1);assert.equal(repeated.downloads,after.downloads);assert.equal(repeated.bytes,after.bytes);
    await p.waitForFunction(()=>crmCacheStats().durableWrites>=4,{},{timeout:30000});
    await p.waitForFunction(({account,contact})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===contact},{account:admin,contact:peer},{timeout:15000});
-   const device=devices.indexOf(p);console.log('TWO-CONTEXT before-F5',engine.name(),device,JSON.stringify(await diagnose(p)));const t=Date.now();await p.reload();await ready(p,2).catch(async e=>{console.error('TWO-CONTEXT F5 diagnostic',engine.name(),device,JSON.stringify(await diagnose(p)));throw e});const f5=await stats(p);console.log('TWO-CONTEXT F5 passed',engine.name(),device,JSON.stringify(f5));
+   const device=devices.indexOf(p);console.log('TWO-CONTEXT before-F5',engine.name(),device,JSON.stringify(await diagnose(p)));const t=Date.now();await p.reload();await p.waitForFunction(()=>typeof fixture?.authority==='function');assert.deepEqual(await p.evaluate(()=>fixture.authority()),{messages:5,assets:4,batch:true,revoked:false},'F5 fixture authority must still contain committed batch');await ready(p,2).catch(async e=>{console.error('TWO-CONTEXT F5 diagnostic',engine.name(),device,JSON.stringify(await diagnose(p)));throw e});const f5=await stats(p);console.log('TWO-CONTEXT F5 passed',engine.name(),device,JSON.stringify(f5));
    assert.equal(f5.downloads,0);assert.equal(f5.bytes,0);assert(f5.durable>=2);assert.equal(await p.locator(selector).count(),1);
    proof.push({eventToReadyMs:readyMs,f5Ms:Date.now()-t,newDownloads:after.downloads-before.downloads,replayDownloads:repeated.downloads-after.downloads,f5Downloads:f5.downloads,f5Bytes:f5.bytes,durableHits:f5.durable});
   }
   console.log('MEDIA-SEND TWO-CONTEXT pre-revoke '+engine.name(),JSON.stringify(proof));
-  const b=devices[1];revoked[1]=true;await b.bringToFront();
-  await b.evaluate(x=>fixtureApply({...x,revoked:true}),batch);
+  const b=devices[1];await b.bringToFront();
+  await b.evaluate(({key,x})=>{const next={...x,revoked:true};sessionStorage.setItem(key,JSON.stringify(next));fixtureApply(next)},{key:authorityKey,x:batch});
   await b.waitForFunction(peer=>!document.querySelector('#contacts [data-id="'+peer+'"]')&&!document.querySelector('#messages [data-live-message-id]'),peer,{timeout:30000}).catch(async e=>{console.error('REVOKE diagnostic',JSON.stringify(await b.evaluate(()=>({screen:document.querySelector('#app').dataset.screen,revoked:fixture.revoked,callbacks:fixture.callbacks.length,contacts:document.querySelectorAll('#contacts .contact').length,messages:document.querySelectorAll('#messages [data-live-message-id]').length,rpc:crmCacheStats().rpc}))));throw e});
   await b.reload();
+  await b.waitForFunction(()=>typeof fixture?.authority==='function');assert.deepEqual(await b.evaluate(()=>fixture.authority()),{messages:5,assets:4,batch:true,revoked:true},'revoked fixture authority must survive F5');
   await b.waitForFunction(peer=>document.querySelector('#app')?.dataset.screen==='contacts'&&!document.querySelector('#contacts [data-id="'+peer+'"]'),peer,{timeout:30000});
   assert.equal(await b.locator(selector).count(),0);assert.equal(await b.locator('#messages img').count(),0);assert.equal((await stats(b)).downloads,0);
   assert.equal(await devices[0].locator(selector).count(),1);
