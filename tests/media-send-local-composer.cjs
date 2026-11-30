@@ -171,7 +171,9 @@ function adapter(conf){
     assert.equal(accepted,true,'attachment event must be consumed');
    }
    await sender.waitForFunction(n=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===n&&!document.querySelector('#composer .send').disabled,count,{timeout:30000});
-   assert.equal(await sender.locator('#draft').inputValue(),label);\n   console.error('LOCAL E4 SOURCE '+name+' '+count+' '+source+' staged='+count);\n   await sender.locator('#composer .send').click();
+   assert.equal(await sender.locator('#draft').inputValue(),label);
+   console.error('LOCAL E4 SOURCE '+name+' '+count+' '+source+' staged='+count);
+   await sender.locator('#composer .send').click();
    if(count===8){await sender.getByText('Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.',{exact:true}).waitFor({timeout:30000});assert.equal(await sender.locator('[data-draft-media] .draft-media-item').count(),8);assert.equal(await sender.locator('#draft').inputValue(),label);await sender.locator('#composer .send').click()}
    await sender.waitForFunction(()=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===0&&document.querySelector('#draft').value==='',null,{timeout:30000});
    const {message_id,attempts}=await ask('status',name);assert(/^[0-9a-f-]{36}$/.test(message_id));assert.equal(attempts,count===8?2:1);
