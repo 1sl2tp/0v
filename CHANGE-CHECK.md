@@ -1288,3 +1288,11 @@ PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46
 
 ## v13.301 candidate — MOBILE-MEDIA-VIEW-02
 - E0 source: index fdfce03, lines 1060/1082/1334, two user screenshots. Patch confined to Media viewer fit CSS/paint and Message focus presentation; native focus cause not yet reproduced. Existing Popup/Scroll, data/cache, SQL, ledger and keyboard owners unchanged. RULES updated before release, Astryx Stack and Adobe selection source read. No local browser/audit-design execution available in this connector; CI and native device pending. Technical bill mirror and version snapshot synchronized for release gate, no bill-specific change. Rollback v13.300. Coordinate #276 candidate version before its later release.
+
+
+## v13.302 candidate — MOBILE-MEDIA-VIEW-03
+- User screenshot redirects priority to photo navigation/save/share. Main dffa981; #276 ebb9631 previously 7/7, diverged 5 commits, not modified. Separate UI candidate, ready-room snapshot, existing Popup/Media/Scroll/lease, local export only, added large PNG and mocked OS export tests. No native proof or new download timing. KB4 4/4 exact vs main; no SQL/backend/ledger/send changes. CI/Pages pending; rollback v13.301. Coordinate #276 version after this release.
+
+
+### MOBILE-MEDIA-VIEW-03 — large portrait fit correction
+- Exact 0b2c86b: CI 4/5; API job 141693127593 Chromium failed at large PNG portrait, stage 325×445.328125 versus displayed image 325×433.328125 (12 CSS px extra height). Audit-design/KB4, snapshot, Callback, Scroll, Cache, Bank and Focused passed; WebKit skipped. Width was independently clamped by popup content/max-width, while height used nominal cap width. Use single width constrained by parent content (100%) and height:auto + aspect-ratio on the existing stage, overflow auto and min-height 0 retained. No new viewport writer or threshold change. Verify existing small-image zoom/anchor/focus matrix plus large portrait and landscape, large zoom stage stability and local export. Exact-head CI pending, native iPhone save/share pending. KB4 4/4 exact, no SQL/backend/ledger changes. Rollback v13.301.

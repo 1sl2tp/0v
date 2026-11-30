@@ -728,3 +728,11 @@ User reports message edge too close to composer. E0 source audit v13.299 dba988a
 
 ## PAGES-ACCEPTED-MAIN-02 — first-parent release provenance (2026-11-30)
 PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46340271353 job 141590022533 failed at expected exactly one owner merged PR for manifest commit. GitHub path history for version.json returns 8136b04 (feature commit), while /commits/905d9ff/pulls identifies exactly owner PR #340. Correct git log to --first-parent so the main version transition is selected for both merge and squash. Retain all owner, exact head 5/5, public bytes, source freshness and rollback gates. No runtime/version/snapshot/KB4/backend/SQL/ledger changes. Existing main v13.300 not yet publicly verified. Recovery PR inspect, merge and HTTP proof pending. Rollback workflow only if regression; no runtime rollback implied.
+
+
+## v13.302 candidate — MOBILE-MEDIA-VIEW-03
+- User screenshot redirects priority to photo navigation/save/share. Main dffa981; #276 ebb9631 previously 7/7, diverged 5 commits, not modified. Separate UI candidate, ready-room snapshot, existing Popup/Media/Scroll/lease, local export only, added large PNG and mocked OS export tests. No native proof or new download timing. KB4 4/4 exact vs main; no SQL/backend/ledger/send changes. CI/Pages pending; rollback v13.301. Coordinate #276 version after this release.
+
+
+### MOBILE-MEDIA-VIEW-03 — large portrait fit correction
+- Exact 0b2c86b: CI 4/5; API job 141693127593 Chromium failed at large PNG portrait, stage 325×445.328125 versus displayed image 325×433.328125 (12 CSS px extra height). Audit-design/KB4, snapshot, Callback, Scroll, Cache, Bank and Focused passed; WebKit skipped. Width was independently clamped by popup content/max-width, while height used nominal cap width. Use single width constrained by parent content (100%) and height:auto + aspect-ratio on the existing stage, overflow auto and min-height 0 retained. No new viewport writer or threshold change. Verify existing small-image zoom/anchor/focus matrix plus large portrait and landscape, large zoom stage stability and local export. Exact-head CI pending, native iPhone save/share pending. KB4 4/4 exact, no SQL/backend/ledger changes. Rollback v13.301.
