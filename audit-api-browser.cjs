@@ -32,6 +32,45 @@ function geometryGuideFixture(source){
  return 'window.__fixtureGeoAudit=()=>{const report={textContent:""};'+source.slice(b,be)+source.slice(a,end)+
  ';const observer=new MutationObserver(()=>{});observer.observe(app,{subtree:true,childList:true});try{audit();return {checks:window.crmGeometry.checks,issues:window.crmGeometry.issues,baselineDomWrites:observer.takeRecords().length}}catch(e){return {error:String(e),baselineDomWrites:observer.takeRecords().length}}finally{observer.disconnect()}};window.__fixtureGeometry=Geometry;\n';
 }
+// UI-UNSLOP-01 E2: independent analytic bound and actual screenshot pixels of a
+// controlled CSS swatch. Does not mutate the application fixture or sample private text.
+function glassContrastModel({gradient,foreground}){
+ const parse=s=>{const m=/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/.exec(s);if(!m)return null;const a=[+m[1],+m[2],+m[3],m[4]===undefined?1:+m[4]];return a.slice(0,3).every(x=>x>=0&&x<=255)&&a[3]>=0&&a[3]<=1?a:null};
+ const fg=parse(foreground);if(!fg||fg[3]!==1||!gradient.startsWith('linear-gradient(')||!gradient.endsWith(')'))return null;
+ const body=gradient.slice(16,-1),parts=body.split(/,(?![^()]*\))/).map(x=>x.trim());
+ if(!/^-?\d+(?:\.\d+)?deg$/.test(parts.shift()||'')||parts.length<2)return null;
+ const stops=parts.map(s=>{const m=/^(rgba?\([^()]+\))(?:\s+\d+(?:\.\d+)?%)?$/.exec(s);return m?parse(m[1]):null});if(stops.some(x=>!x))return null;
+ const lum=c=>c.slice(0,3).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0);
+ const contrast=(a,b)=>(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+ // conservative sRGB interval for all stops, interpolation and arbitrary backdrop;
+ // not a pixel proof of the real application or arbitrary interpolation space.
+ const alpha=Math.min(...stops.map(s=>s[3])),fl=lum(fg),lower=[0,1,2].map(i=>Math.min(...stops.map(s=>s[i]))*alpha),upper=[0,1,2].map(i=>255-(255-Math.max(...stops.map(s=>s[i])))*alpha);
+ const low=lum(lower),high=lum(upper),bound=fl<low?contrast(fl,low):fl>high?contrast(fl,high):1;
+ return {bound,lower,upper,alpha,foreground:fg.slice(0,3),model:'conservative sRGB interval; arbitrary backdrop; no real-page pixel claim'};
+}
+async function glassContrastPixels(browser,engine){
+ const p=await browser.newPage({viewport:{width:320,height:120},deviceScaleFactor:1});
+ const cases=[
+  {name:'composer-popup-blue',gradient:'linear-gradient(160deg, rgba(255, 255, 255, 0.99) 0%, rgba(253, 254, 255, 0.97) 29%, rgba(244, 247, 252, 0.94) 59%, rgba(225, 233, 246, 0.9) 100%)',foreground:'rgb(13, 13, 13)',expected:true},
+  {name:'directory-neutral',gradient:'linear-gradient(160deg, rgba(255, 255, 255, 0.99) 0%, rgba(253, 253, 253, 0.97) 29%, rgba(245, 245, 245, 0.94) 59%, rgba(232, 232, 232, 0.9) 100%)',foreground:'rgb(13, 13, 13)',expected:true},
+  {name:'negative-control',gradient:'linear-gradient(160deg, rgb(120, 120, 120), rgb(128, 128, 128))',foreground:'rgb(125, 125, 125)',expected:false}
+ ];
+ try{
+  await p.setContent('<body style="margin:0"><div id="swatch" style="width:320px;height:120px"></div></body>');
+  for(const item of cases){const model=glassContrastModel(item);assert(model);const samples=[];
+   for(const backdrop of ['rgb(0, 0, 0)','rgb(255, 255, 255)']){
+    const computed=await p.evaluate(({gradient,backdrop})=>{document.body.style.backgroundColor=backdrop;const e=document.querySelector('#swatch');e.style.backgroundImage=gradient;return getComputedStyle(e).backgroundImage},{gradient:item.gradient,backdrop});
+    assert(computed.startsWith('linear-gradient('));
+    const png=await p.locator('#swatch').screenshot({animations:'disabled'});
+    const pixels=await p.evaluate(async({base64,fg})=>{const im=new Image();im.src='data:image/png;base64,'+base64;await im.decode();const canvas=document.createElement('canvas');canvas.width=im.naturalWidth;canvas.height=im.naturalHeight;const ctx=canvas.getContext('2d');ctx.drawImage(im,0,0);const data=ctx.getImageData(0,0,canvas.width,canvas.height).data;const lum=(r,g,b)=>[r,g,b].map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0),f=lum(...fg);let min=Infinity,max=0;for(let i=0;i<data.length;i+=4){if(data[i+3]!==255)throw Error('nonopaque screenshot pixel');const b=lum(data[i],data[i+1],data[i+2]),ratio=(Math.max(f,b)+.05)/(Math.min(f,b)+.05);min=Math.min(min,ratio);max=Math.max(max,ratio)}return {width:canvas.width,height:canvas.height,pixels:data.length/4,min,max}},{base64:png.toString('base64'),fg:model.foreground});
+    assert.equal(pixels.pixels,320*120);samples.push({backdrop,computed,...pixels});
+   }
+   const measured=Math.min(...samples.map(s=>s.min));assert.equal(measured>=4.5,item.expected,JSON.stringify({item,model,samples}));assert.equal(model.bound>=4.5,item.expected);
+   console.log('UI-UNSLOP-01 E2 PIXELS '+engine,JSON.stringify({name:item.name,model,samples,measured,threshold:4.5,scope:'isolated browser swatch; background pixels, not screenshot of actual application'}));
+  }
+  assert.equal(glassContrastModel({gradient:'url(x)',foreground:'rgb(13, 13, 13)'}),null);
+ }finally{await p.close()}
+}
 async function collectMobileGeometry(pg,engine,width,state){
  const result=await pg.evaluate(({state})=>{
   const G=window.__fixtureGeometry,app=document.querySelector('#app'),v=visualViewport,viewport={left:v.offsetLeft,top:v.offsetTop,right:v.offsetLeft+v.width,bottom:v.offsetTop+v.height},shown=e=>!!e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden',num=v=>Number.parseFloat(v)||0,checks=[],coverage=[],raw={},details=[],missing=[];
@@ -93,7 +132,7 @@ async function collectMobileGeometry(pg,engine,width,state){
   const ratio=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
   const contrast=e=>{const foreground=rgb(getComputedStyle(e).color);if(!foreground||foreground[3]!==1)return {reason:'foreground alpha/unsupported color'};
    let background=null;for(let p=e;p;p=p.parentElement){const s=getComputedStyle(p),b=rgb(s.backgroundColor);
-    if(+s.opacity!==1||s.backgroundImage!=='none'||s.mixBlendMode!=='normal'||s.filter!=='none'||(s.backdropFilter||s.webkitBackdropFilter||'none')!=='none')return {reason:'complex paint; screenshot/manual review'};
+    if(+s.opacity!==1||s.mixBlendMode!=='normal'||s.filter!=='none'||(s.backdropFilter||s.webkitBackdropFilter||'none')!=='none')return {reason:'complex paint; screenshot/manual review'};if(s.backgroundImage!=='none')return {reason:'complex paint; screenshot/manual review',gradient:s.backgroundImage.startsWith('linear-gradient(')?s.backgroundImage:null,foreground:getComputedStyle(e).color,surface:p.id==='composer'?'composer':p.matches('dialog')?'dialog':p.matches('button')?'button':'other'};
     if(!b||b[3]!==0&&b[3]!==1)return {reason:'translucent/unsupported paint'};if(b[3]===1){background=b;break}}
    if(!background)return {reason:'no opaque backdrop'};return {ratio:ratio(foreground,background)}};
   const groups=[
@@ -122,7 +161,7 @@ async function collectMobileGeometry(pg,engine,width,state){
   for(const x of checks.filter(x=>x.delta===null||x.delta>1))finding('GEO-CANDIDATE','Geometry',x.id,0,x.delta,1,'P1');
   audit.summary={paint:audit.paint.length,findings:audit.findings.length,unknown:audit.unknown.length};audit.scope='intercepted synthetic fixture; no screenshot pixel contrast or native device claim';
   const extra=state.startsWith('e0b-'),original=extra?{skipped:'legacy baseline mutates DOM; E0b is read-only'}:window.__fixtureGeoAudit();return {deep,unslop:audit,state,mode:matchMedia('(display-mode:standalone)').matches?'standalone':'browser',keyboard:app.dataset.keyboard,composerMode:c?.dataset.mode,viewport,safe,coverage,raw,details,missing,checks,issues:checks.filter(x=>x.delta===null||x.delta>1),original};
- },{state});assert(result.coverage.includes('shell')&&result.checks.some(c=>c.id==='shell-viewport')&&result.details.length>0);if(state==='contacts')assert(result.coverage.filter(k=>k.startsWith('top-control-')).length>=3);if(state==='popup')assert(result.coverage.includes('popup'));assert(result.original.skipped||result.original.error||Array.isArray(result.original.checks));if(!result.original.skipped&&!result.original.error){const revised=result.original.checks.filter(c=>/^(G08 |G10 |G11 |Mép phải nội dung \/ hàng|Mép phải tên \/ cột giờ)/.test(c.name));console.log('GEO-MOBILE-02 E1 revised '+engine+' '+width+' '+state,JSON.stringify({count:revised.length,issues:revised.filter(c=>!Number.isFinite(c.delta)||c.delta>1)}));assert(revised.length>0)}assert(result.unslop.coverage.some(x=>x.owner==='Layout'&&x.count>0)&&result.unslop.paint.length>0&&result.unslop.geometry===result.checks.length);const {unslop,...geo}=result;console.log('UI-UNSLOP-01 E0 '+engine+' '+width+' '+state,JSON.stringify(unslop));console.log('GEO-MOBILE-02 E0 '+engine+' '+width+' '+state,JSON.stringify(geo));return result;
+ },{state});assert(result.coverage.includes('shell')&&result.checks.some(c=>c.id==='shell-viewport')&&result.details.length>0);if(state==='contacts')assert(result.coverage.filter(k=>k.startsWith('top-control-')).length>=3);if(state==='popup')assert(result.coverage.includes('popup'));assert(result.original.skipped||result.original.error||Array.isArray(result.original.checks));if(!result.original.skipped&&!result.original.error){const revised=result.original.checks.filter(c=>/^(G08 |G10 |G11 |Mép phải nội dung \/ hàng|Mép phải tên \/ cột giờ)/.test(c.name));console.log('GEO-MOBILE-02 E1 revised '+engine+' '+width+' '+state,JSON.stringify({count:revised.length,issues:revised.filter(c=>!Number.isFinite(c.delta)||c.delta>1)}));assert(revised.length>0)}assert(result.unslop.coverage.some(x=>x.owner==='Layout'&&x.count>0)&&result.unslop.paint.length>0&&result.unslop.geometry===result.checks.length);const {unslop,...geo}=result;const gradientCandidates=unslop.paint.filter(p=>p.contrast?.gradient).map(p=>({owner:p.owner,selector:p.selector,index:p.index,surface:p.contrast.surface,model:glassContrastModel(p.contrast)}));console.log('UI-UNSLOP-01 E2 MODEL '+engine+' '+width+' '+state,JSON.stringify({candidates:gradientCandidates,unmodeled:unslop.unknown.length-gradientCandidates.filter(x=>x.model).length,threshold:4.5,scope:'analytic estimates only; complex paint remains unknown'}));console.log('UI-UNSLOP-01 E0 '+engine+' '+width+' '+state,JSON.stringify(unslop));console.log('GEO-MOBILE-02 E0 '+engine+' '+width+' '+state,JSON.stringify(geo));return result;
 }
 async function cacheFirstPriorityProof(){
  const html=require('node:fs').readFileSync('index.html','utf8'),start=html.indexOf('const auditBlobCache='),end=html.indexOf(' async function downloadLiveMedia',start);assert(start>=0&&end>start);
@@ -163,6 +202,7 @@ function mediaParentProof(){
  await cacheFirstPriorityProof();
  const browser=await (webkitTail?webkit:chromium).launch({headless:true});
  try{
+ await glassContrastPixels(browser,webkitTail?'WebKit':'Chromium');
  // MOBILE-GLASS-05 E0: isolated viewport simulation, same owner, no runtime mutation.
  for(const width of [320,375,390,430]){
   const p=await browser.newPage({viewport:{width,height:844},hasTouch:true,userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1'});
