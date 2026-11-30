@@ -44,6 +44,18 @@ jobs:
           supabase start --help >/dev/null
           supabase stop --help >/dev/null
           supabase init
+          python - <<'PY'
+          import pathlib, re, tomllib
+          p = pathlib.Path('supabase/config.toml')
+          s = p.read_text()
+          pattern = r'(?m)^\[auth\.mfa\.totp\][^\n]*\n(?:(?!^\[)[\s\S])*'
+          block = '[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n\n'
+          if re.search(pattern, s): s = re.sub(pattern, lambda _: block, s, count=1)
+          else: s += '\n' + block
+          p.write_text(s)
+          assert tomllib.loads(s)['auth']['mfa']['totp'] == {'enroll_enabled': True, 'verify_enabled': True}
+          print('Local TOTP enroll/verify explicitly enabled')
+          PY
           # No repository migrations, no link, no access token, no production secrets.
           supabase start > "$RUNNER_TEMP/media-local-start.log" 2>&1 || { echo "Local stack failed to start (no credentials logged)"; exit 1; }
           python -m pip install --only-binary=:all: -r "$GITHUB_WORKSPACE/fixtures/media-send/requirements.lock"
