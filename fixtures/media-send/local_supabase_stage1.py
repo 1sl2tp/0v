@@ -30,7 +30,12 @@ def req(path,token=None,method="GET",body=None,mime="application/json",deny=Fals
             return result
     except HTTPError as e:
         if deny and e.code in (400,401,403,404,409): return None
-        raise AssertionError(f"local API {method} {path.split('/')[1]} status {e.code}") from None
+        try:
+            code=json.loads(e.read()).get("error_code","")
+        except (ValueError, AttributeError):
+            code=""
+        if not isinstance(code,str) or not code.replace("_","").isalnum(): code="unspecified"
+        raise AssertionError(f"local API {method} {path.split('/')[1]} status {e.code} code={code}") from None
 def js(*a,**kw): return json.loads(req(*a,**kw))
 def sql(statement):
     return subprocess.check_output(["psql",DB,"-X","-qAt","-v","ON_ERROR_STOP=1","-c",statement],text=True).strip()
@@ -106,4 +111,147 @@ req("/storage/v1/object/ci-media",SERVICE,"DELETE",{"prefixes":[path]})
 req(download,SERVICE,deny=True)
 assert sql("select count(*) from storage.objects where bucket_id='ci-media'")=="0"
 print("LOCAL REVOKE/CLEANUP PASS current permission denies read, Storage API deletes fixture bytes",flush=True)
-print("STAGE 1 ONLY: atomic ACK, real Realtime, integrated browser cache/F5 remain pending",flush=True)
+# E2: one isolated room, trusted fixture owner, real Storage and PostgreSQL.
+# Neither the fixture DB function nor its privileged credentials is browser-accessible.
+from concurrent.futures import ThreadPoolExecutor
+import queue, threading
+sql("""
+update public.ci_media_member set allowed=true;
+create schema ci_media_private;
+revoke all on schema ci_media_private from public,anon,authenticated;
+create table ci_media_private.batch(
+ client_id uuid primary key, actor uuid not null, session_id uuid not null,
+ body text not null, manifest jsonb not null, expires timestamptz not null default now()+interval '15 minutes'
+);
+alter table public.ci_media_ticket add column batch_id uuid references ci_media_private.batch(client_id),
+ add column object_version text, add column position int;
+create function ci_media_private.commit_batch(p_actor uuid,p_session uuid,p_client uuid,p_body text,p_manifest jsonb)
+returns jsonb language plpgsql set search_path='' as $
+declare t ci_media_private.batch; item jsonb; ticket public.ci_media_ticket; mid uuid; result jsonb; pos int:=0;
+begin
+ perform pg_advisory_xact_lock(hashtextextended(p_client::text,0));
+ perform 1 from public.ci_media_member where actor=p_actor and allowed for share;
+ if not found then raise exception 'membership_denied'; end if;
+ perform 1 from auth.sessions where id=p_session and user_id=p_actor and aal::text='aal2' for share;
+ if not found then raise exception 'session_denied'; end if;
+ select * into strict t from ci_media_private.batch where client_id=p_client for update;
+ if (t.actor,t.session_id,t.body,t.manifest) is distinct from (p_actor,p_session,p_body,p_manifest) then raise exception 'manifest_conflict'; end if;
+ select id into mid from public.ci_media_message where client_id=p_client;
+ if found then select ack into strict result from public.ci_media_event where message_id=mid; return result; end if;
+ if t.expires<=now() or jsonb_array_length(p_manifest) not between 1 and 8 then raise exception 'ticket_invalid'; end if;
+ for item in select value from jsonb_array_elements(p_manifest) loop
+  select * into strict ticket from public.ci_media_ticket where path=item->>'path' and actor=p_actor and batch_id=p_client and position=pos and expires>now() for share;
+  if ticket.object_version is null or (ticket.sha,ticket.size,ticket.mime) is distinct from (item->>'sha',(item->>'size')::int,item->>'mime') then raise exception 'proof_mismatch'; end if;
+  perform 1 from storage.objects where bucket_id='ci-media' and name=ticket.path and owner_id=p_actor::text and version::text=ticket.object_version for share;
+  if not found then raise exception 'storage_identity_changed'; end if;
+  pos:=pos+1;
+ end loop;
+ insert into public.ci_media_message(actor,client_id,body) values(p_actor,p_client,p_body) returning id into mid;
+ insert into public.ci_media_asset(path,message_id,position,sha)
+  select value->>'path',mid,(ordinality-1)::int,value->>'sha' from jsonb_array_elements(p_manifest) with ordinality;
+ result:=jsonb_build_object('message_id',mid,'client_id',p_client,'body',p_body,'assets',p_manifest);
+ insert into public.ci_media_event values(mid,result);
+ return result;
+end $;
+revoke all on function ci_media_private.commit_batch(uuid,uuid,uuid,text,jsonb) from public,anon,authenticated;
+""")
+def session_id(token):
+    p=token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))["session_id"]
+sid=session_id(a2)
+def counts():
+    return tuple(int(sql("select count(*) from public.ci_media_"+t)) for t in ("message","asset","event"))
+def prepare(n):
+    client=str(uuid.uuid4()); body="Fixture batch "+str(n); manifest=[]; blobs=[]
+    for i in range(n):
+        mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(i*20,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        data=buf.getvalue(); path=a+"/"+str(uuid.uuid4())
+        manifest.append(dict(path=path,sha=hashlib.sha256(data).hexdigest(),size=len(data),mime=mime))
+        blobs.append(data)
+    sql("insert into ci_media_private.batch(client_id,actor,session_id,body,manifest) values("+",".join(map(q,(client,a,sid,body,json.dumps(manifest))))+")")
+    for i,item in enumerate(manifest):
+        sql("insert into public.ci_media_ticket(path,actor,sha,size,mime,batch_id,position) values("+",".join(map(q,(item["path"],a,item["sha"],item["size"],item["mime"],client,i)))+")")
+    return client,body,manifest,blobs
+def attest(batch):
+    client,body,manifest,blobs=batch
+    for i,(item,data) in enumerate(zip(manifest,blobs)):
+        path=item["path"]
+        req("/storage/v1/object/ci-media/"+path,a2,"POST",data,item["mime"])
+        actual=req("/storage/v1/object/authenticated/ci-media/"+path,SERVICE)
+        proof=verify_general_image(actual,item["size"],item["sha"],item["mime"])
+        assert (proof["width"],proof["height"])==(16+i,24)
+        version=sql("select version from storage.objects where bucket_id='ci-media' and owner_id="+q(a)+" and name="+q(path))
+        assert version
+        sql("update public.ci_media_ticket set object_version="+q(version)+" where path="+q(path))
+def commit(batch,token=a2):
+    client,body,manifest,_=batch
+    assert aal(token)=="aal2" and js("/auth/v1/user",token)["id"]==a
+    return json.loads(sql("select ci_media_private.commit_batch("+",".join(map(q,(a,session_id(token),client,body,json.dumps(manifest))))+")"))
+def rejected(fn):
+    try: fn()
+    except (subprocess.CalledProcessError,AssertionError): return
+    raise AssertionError("unexpected commit")
+# Two real WebSocket subscriptions using independent AAL2 tokens, no injected event.
+node=r"""
+const fs=require('node:fs');
+const {key,tokens}=JSON.parse(fs.readFileSync(0,'utf8'));
+let ready=0;const sockets=[];
+for(const [i,token] of tokens.entries()){
+ const ws=new WebSocket('ws://127.0.0.1:54321/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+ sockets.push(ws);const topic='realtime:ci-media-'+i;
+ ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_media_event'}]},access_token:token}}));
+ ws.onmessage=e=>{const m=JSON.parse(e.data);
+  if(m.event==='phx_reply'&&m.ref==='1'&&m.payload.status!=='ok'){console.log('ERROR');process.exit(1)}
+  if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes'){if(++ready===2)console.log('READY')}
+  if(m.event==='postgres_changes')console.log(JSON.stringify({i,id:m.payload.data.record.message_id}));
+ };
+ ws.onerror=()=>{console.log('ERROR');process.exit(1)};
+}
+setInterval(()=>sockets.forEach(ws=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))}),15000);
+"""
+p=subprocess.Popen(["node","-e",node],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
+p.stdin.write(json.dumps(dict(key=KEY,tokens=[a2,b2]))); p.stdin.close()
+lines=queue.Queue()
+def collect():
+    for line in p.stdout: lines.put(line.strip())
+threading.Thread(target=collect,daemon=True).start()
+def receive(timeout=45):
+    try: return lines.get(timeout=timeout)
+    except queue.Empty: raise AssertionError("Realtime timeout") from None
+try:
+    assert receive()=="READY","Realtime subscription"
+    all_paths=[]
+    for n in range(1,9):
+        before=counts(); batch=prepare(n); assert counts()==before
+        attest(batch); assert counts()==before
+        with ThreadPoolExecutor(2) as pool:
+            f1=pool.submit(commit,batch); f2=pool.submit(commit,batch); x=f1.result(); y=f2.result()
+        assert x==y and x["assets"]==batch[2]
+        assert counts()==(before[0]+1,before[1]+n,before[2]+1)
+        assert commit(batch)==x
+        ids=[json.loads(receive()),json.loads(receive())]
+        assert {m["i"] for m in ids}=={0,1} and all(m["id"]==x["message_id"] for m in ids)
+        for tok in (a2,b2):
+            rows=js("/rest/v1/ci_media_asset?message_id=eq."+x["message_id"]+"&order=position.asc",tok)
+            assert [m["path"] for m in rows]==[m["path"] for m in batch[2]]
+            for item in batch[2]:
+                assert hashlib.sha256(req("/storage/v1/object/authenticated/ci-media/"+item["path"],tok)).hexdigest()==item["sha"]
+        all_paths.extend(m["path"] for m in batch[2])
+        print(f"LOCAL BATCH PASS n={n} one message/event exact replay and real Realtime A/B",flush=True)
+    partial=prepare(2); before=counts()
+    rejected(lambda:commit(partial)); assert counts()==before
+    changed=(batch[0],batch[1]+" changed",batch[2],batch[3])
+    rejected(lambda:commit(changed)); assert counts()==before
+    sql("update public.ci_media_member set allowed=false where actor="+q(b))
+    assert js("/rest/v1/ci_media_message",b2)==[]
+    req("/storage/v1/object/authenticated/ci-media/"+all_paths[0],b2,deny=True)
+    assert len(js("/rest/v1/ci_media_message",a2))==8
+    sql("update public.ci_media_member set allowed=false where actor="+q(a))
+    rejected(lambda:commit(batch)); assert counts()==before
+    req("/storage/v1/object/ci-media",SERVICE,"DELETE",{"prefixes":all_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media'")=="0"
+    print("LOCAL BATCH REVOKE/CLEANUP PASS, actual browser cache/F5 remains pending",flush=True)
+finally:
+    p.terminate(); p.wait(timeout=10)
+
