@@ -417,3 +417,629 @@ e5_denied("deleted-contact",e5_verified,change="update ci_media_private.e5_accou
 assert sql("begin; "+e5_context(e5_verified)+e5_resolve(e5_room)+"; rollback;")==":".join((e5_admin,e5_verified["session_id"],e5_contact))
 assert sql("select count(*) from storage.objects where bucket_id='ci-media'")=="0"
 print("LOCAL E5 AUTHORITY PASS separate account/Auth IDs; 10 denial cases; no public execute; no writer",flush=True)
+
+# E5 integrated owner fixture. Exact CHAT candidate core cae0141 + commit
+# a10b2b8 remapped to private test tables and disposable Storage bucket.
+# Synthetic legacy app-session binding and simplified schema, NOT production
+# trigger parity. No new public production RPC or second message writer.
+sql("""
+alter table ci_media_private.e5_accounts add column version int not null default 1;
+create table ci_media_private.e5_messages(
+ id uuid primary key default gen_random_uuid(), conversation_id uuid not null,
+ sender_account_id uuid not null, client_id text not null, body text not null,
+ created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+ deleted_at timestamptz, version int not null default 1,
+ constraint v21_messages_sender_account_id_client_id_key unique(sender_account_id,client_id)
+);
+create table ci_media_private.e5_assets(
+ id uuid primary key, conversation_id uuid not null, message_id uuid not null references ci_media_private.e5_messages(id),
+ owner_account_id uuid not null, kind text not null, file_name text, mime_type text not null,
+ size_bytes bigint not null, duration_ms int, storage_key text not null unique, content_hash text,
+ width_px int,height_px int,sort_index int not null,created_at timestamptz not null default now(),
+ updated_at timestamptz not null default now(),deleted_at timestamptz,version int not null default 1
+);
+create table ci_media_private.e5_app_session(id uuid primary key,actor uuid not null,auth_session uuid not null);
+create function ci_media_private.require_active_account(p_app_session_id uuid) returns uuid
+language plpgsql set search_path='' as $fixture$
+declare me uuid;
+begin
+ select a.id into strict me from ci_media_private.e5_app_session p
+ join ci_media_private.e5_accounts a on a.id=p.actor
+ join auth.sessions s on s.id=p.auth_session and s.user_id=a.auth_user_id
+ where p.id=p_app_session_id and a.auth_user_id=auth.uid()
+ and s.id=(auth.jwt()->>'session_id')::uuid and a.deleted_at is null and a.locked_at is null
+ and (s.not_after is null or s.not_after>clock_timestamp());
+ return me;
+end;$fixture$;
+revoke all on function ci_media_private.require_active_account(uuid) from public,anon,authenticated;
+-- Local Storage may lack newer production archive columns; emulate only here.
+alter table storage.objects add column if not exists archived_at timestamptz;
+alter table storage.objects add column if not exists is_delete_marker boolean not null default false;
+insert into storage.buckets(id,name,public) values('ci-media-e5','ci-media-e5',false);
+create policy ci_e5_upload on storage.objects for insert to authenticated
+with check(bucket_id='ci-media-e5' and exists(
+ select 1 from public.ci_media_ticket t where t.path=name and t.actor=auth.uid() and t.expires>now()));
+-- NOT APPLIED. E5 single writer extraction from deployed metadata, 2026-12-01.
+-- Apply only in disposable staging after reviewing owner ACL and wrapper parity.
+-- Existing public wrapper keeps its signature and app-session authentication.
+-- 0v: reserved namespace must be validated against legacy callers before release.
+-- No browser can call core. Strict mode rejects existing client/asset IDs;
+-- the future private ticket owner must perform exact receipt replay itself.
+-- No new public API, no storage policy, no trigger/ledger changes.
+CREATE FUNCTION ci_media_private.media_assets_send_core_e5(p_actor uuid, p_conversation_id uuid, p_client_id text, p_body text, p_assets jsonb, p_strict boolean)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY INVOKER
+ SET search_path TO ''
+AS $function$
+declare
+  v_me uuid := p_actor;
+  v_client text := left(btrim(coalesce(p_client_id,'')),120);
+  v_body text := btrim(coalesce(p_body,''));
+  v_count integer := case when jsonb_typeof(p_assets)='array' then jsonb_array_length(p_assets) else 0 end;
+  v_json jsonb;
+  v_ord bigint;
+  v_asset_id uuid;
+  v_kind text;
+  v_file_name text;
+  v_storage_key text;
+  v_expected_key text;
+  v_mime text;
+  v_size bigint;
+  v_hash text;
+  v_width integer;
+  v_height integer;
+  v_duration integer;
+  v_sort integer;
+  v_object_mime text;
+  v_object_size bigint;
+  v_seen_ids uuid[] := '{}'::uuid[];
+  v_message ci_media_private.e5_messages%rowtype;
+  v_asset ci_media_private.e5_assets%rowtype;
+  v_media jsonb := '[]'::jsonb;
+begin
+  if v_me is null or p_strict is null then raise exception 'media_authority_required'; end if;
+  if not p_strict and v_client like '0v:%' then raise exception 'media_reserved_client_id'; end if;
+  if v_client='' then raise exception 'client_id_required'; end if;
+  if char_length(v_body)>8000 then raise exception 'invalid_message'; end if;
+  if jsonb_typeof(p_assets) is distinct from 'array' then raise exception 'media_assets_required'; end if;
+  if v_count<1 or v_count>12 then raise exception 'media_assets_count_out_of_range'; end if;
+
+  if not exists(
+    select 1 from ci_media_private.e5_conversations c
+    where c.id=p_conversation_id and v_me in (c.member_a,c.member_b)
+  ) then raise exception 'conversation_forbidden'; end if;
+
+  for v_json,v_ord in
+    select value,ordinality from jsonb_array_elements(p_assets) with ordinality
+  loop
+    begin v_asset_id:=nullif(v_json->>'id','')::uuid;
+    exception when others then raise exception 'invalid_asset_id'; end;
+    if v_asset_id is null then raise exception 'asset_id_required'; end if;
+    if v_asset_id=any(v_seen_ids) then raise exception 'duplicate_asset_id'; end if;
+    v_seen_ids:=array_append(v_seen_ids,v_asset_id);
+
+    v_kind:=lower(btrim(coalesce(v_json->>'kind','')));
+    v_file_name:=case
+      when v_kind='file' then nullif(left(btrim(coalesce(v_json->>'file_name','')),255),'')
+      else null
+    end;
+    v_storage_key:=btrim(coalesce(v_json->>'storage_key',''));
+    v_mime:=split_part(lower(left(btrim(coalesce(v_json->>'mime_type','')),120)),';',1);
+    v_size:=coalesce(nullif(v_json->>'size_bytes','')::bigint,0);
+    v_hash:=nullif(lower(btrim(coalesce(v_json->>'content_hash',''))),'');
+    v_width:=nullif(v_json->>'width_px','')::integer;
+    v_height:=nullif(v_json->>'height_px','')::integer;
+    v_duration:=nullif(v_json->>'duration_ms','')::integer;
+    v_sort:=coalesce(nullif(v_json->>'sort_index','')::integer,(v_ord-1)::integer);
+
+    if v_kind not in ('image','audio','file') then raise exception 'invalid_media_kind'; end if;
+    if v_size<1 or v_size>15728640 then raise exception 'media_size_out_of_range'; end if;
+    if v_sort<0 or v_sort>49 then raise exception 'invalid_sort_index'; end if;
+
+    if v_kind='image' then
+      if v_mime not like 'image/%' then raise exception 'invalid_image_mime'; end if;
+      if v_duration is not null then raise exception 'invalid_image_duration'; end if;
+      if (v_width is null)<>(v_height is null) then raise exception 'invalid_image_dimensions'; end if;
+      if v_width is not null and (v_width<1 or v_width>20000 or v_height<1 or v_height>20000) then
+        raise exception 'invalid_image_dimensions';
+      end if;
+      if v_hash is not null and v_hash !~ '^[0-9a-f]{64}$' then raise exception 'invalid_content_hash'; end if;
+    elsif v_kind='audio' then
+      if v_mime not like 'audio/%' then raise exception 'invalid_audio_mime'; end if;
+      if v_duration is not null and (v_duration<1 or v_duration>3600000) then raise exception 'audio_duration_out_of_range'; end if;
+      if v_width is not null or v_height is not null then raise exception 'invalid_audio_dimensions'; end if;
+      v_hash:=null;
+    else
+      if v_file_name is null then raise exception 'file_name_required'; end if;
+      if v_mime not in (
+        'application/pdf',
+        'text/plain',
+        'text/csv',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      ) then raise exception 'invalid_file_mime'; end if;
+      if v_duration is not null or v_width is not null or v_height is not null then
+        raise exception 'invalid_file_metadata';
+      end if;
+      v_hash:=null;
+    end if;
+
+    v_expected_key:=v_me::text||'/'||p_conversation_id::text||'/'||v_asset_id::text;
+    if v_storage_key<>v_expected_key then raise exception 'invalid_storage_key'; end if;
+
+    select split_part(lower(coalesce(o.metadata->>'mimetype','')),';',1),
+           coalesce((o.metadata->>'size')::bigint,(o.metadata->>'contentLength')::bigint,0)
+      into v_object_mime,v_object_size
+    from storage.objects o
+    where o.bucket_id='ci-media-e5'
+      and o.name=v_storage_key
+      and o.owner_id=(select auth.uid())::text
+      and o.archived_at is null
+      and not o.is_delete_marker
+    limit 1;
+
+    if v_object_mime is null then raise exception 'media_object_missing'; end if;
+    if v_object_mime<>v_mime then raise exception 'media_object_mime_mismatch'; end if;
+    if v_object_size<>v_size then raise exception 'media_object_size_mismatch'; end if;
+  end loop;
+
+  if p_strict then
+  insert into ci_media_private.e5_messages as m(conversation_id,sender_account_id,client_id,body)
+  values(p_conversation_id,v_me,v_client,v_body)
+  on conflict on constraint v21_messages_sender_account_id_client_id_key
+  do nothing
+  returning m.* into v_message;
+    if not found then raise exception 'media_client_id_conflict'; end if;
+  else
+  insert into ci_media_private.e5_messages as m(conversation_id,sender_account_id,client_id,body)
+  values(p_conversation_id,v_me,v_client,v_body)
+  on conflict on constraint v21_messages_sender_account_id_client_id_key
+  do update set client_id=excluded.client_id
+  returning m.* into v_message;
+  end if;
+
+  for v_json,v_ord in
+    select value,ordinality from jsonb_array_elements(p_assets) with ordinality
+  loop
+    v_asset_id:=(v_json->>'id')::uuid;
+    v_kind:=lower(btrim(v_json->>'kind'));
+    v_file_name:=case
+      when v_kind='file' then nullif(left(btrim(coalesce(v_json->>'file_name','')),255),'')
+      else null
+    end;
+    v_storage_key:=btrim(v_json->>'storage_key');
+    v_mime:=split_part(lower(left(btrim(v_json->>'mime_type'),120)),';',1);
+    v_size:=(v_json->>'size_bytes')::bigint;
+    v_hash:=case when v_kind='image' then nullif(lower(btrim(coalesce(v_json->>'content_hash',''))),'') else null end;
+    v_width:=case when v_kind='image' then nullif(v_json->>'width_px','')::integer else null end;
+    v_height:=case when v_kind='image' then nullif(v_json->>'height_px','')::integer else null end;
+    v_duration:=case when v_kind='audio' then nullif(v_json->>'duration_ms','')::integer else null end;
+    v_sort:=coalesce(nullif(v_json->>'sort_index','')::integer,(v_ord-1)::integer);
+
+    select * into v_asset from ci_media_private.e5_assets a where a.id=v_asset_id;
+    if found then
+      if p_strict then raise exception 'media_asset_conflict'; end if;
+      if v_asset.owner_account_id is distinct from v_me
+        or v_asset.conversation_id is distinct from p_conversation_id
+        or v_asset.message_id is distinct from v_message.id
+        or v_asset.kind is distinct from v_kind
+        or v_asset.file_name is distinct from v_file_name
+        or v_asset.storage_key is distinct from v_storage_key
+        or v_asset.mime_type is distinct from v_mime
+        or v_asset.size_bytes is distinct from v_size
+        or v_asset.sort_index is distinct from v_sort
+        or (v_kind='audio' and v_asset.duration_ms is distinct from v_duration)
+      then raise exception 'media_asset_conflict'; end if;
+    else
+      insert into ci_media_private.e5_assets(
+        id,conversation_id,message_id,owner_account_id,kind,file_name,mime_type,size_bytes,
+        duration_ms,storage_key,content_hash,width_px,height_px,sort_index
+      ) values(
+        v_asset_id,p_conversation_id,v_message.id,v_me,v_kind,v_file_name,v_mime,v_size,
+        v_duration,v_storage_key,v_hash,v_width,v_height,v_sort
+      ) returning * into v_asset;
+    end if;
+
+    v_media:=v_media||jsonb_build_array(jsonb_build_object(
+      'id',v_asset.id,'conversation_id',v_asset.conversation_id,'message_id',v_asset.message_id,
+      'owner_account_id',v_asset.owner_account_id,'kind',v_asset.kind,'file_name',v_asset.file_name,
+      'mime_type',v_asset.mime_type,'size_bytes',v_asset.size_bytes,'duration_ms',v_asset.duration_ms,
+      'storage_key',v_asset.storage_key,'content_hash',v_asset.content_hash,
+      'width_px',v_asset.width_px,'height_px',v_asset.height_px,
+      'sort_index',v_asset.sort_index,'created_at',v_asset.created_at,'updated_at',v_asset.updated_at,
+      'deleted_at',v_asset.deleted_at,'version',v_asset.version
+    ));
+  end loop;
+
+  return jsonb_build_object(
+    'message',jsonb_build_object(
+      'id',v_message.id,'conversation_id',v_message.conversation_id,'sender_account_id',v_message.sender_account_id,
+      'client_id',v_message.client_id,'body',v_message.body,'created_at',v_message.created_at,
+      'updated_at',v_message.updated_at,'deleted_at',v_message.deleted_at,'version',v_message.version
+    ),
+    'media',v_media
+  );
+end;
+$function$;
+
+REVOKE ALL ON FUNCTION ci_media_private.media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean) FROM PUBLIC,anon,authenticated;
+
+CREATE OR REPLACE FUNCTION ci_media_private.e5_legacy_assets_send(p_app_session_id uuid, p_conversation_id uuid, p_client_id text, p_body text, p_assets jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO ''
+AS $legacy$
+BEGIN
+  RETURN ci_media_private.media_assets_send_core_e5(ci_media_private.require_active_account(p_app_session_id),p_conversation_id,p_client_id,p_body,p_assets,false);
+END;
+$legacy$;
+
+CREATE OR REPLACE FUNCTION ci_media_private.e5_legacy_images_send(p_app_session_id uuid, p_conversation_id uuid, p_client_id text, p_body text, p_assets jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_me uuid := ci_media_private.require_active_account(p_app_session_id);
+  v_assets jsonb;
+  v_count integer;
+  v_existing_count integer;
+  v_message_count integer;
+  v_message_id uuid;
+  v_message ci_media_private.e5_messages%rowtype;
+  v_media jsonb;
+begin
+  if left(btrim(coalesce(p_client_id,'')),120) like '0v:%' then raise exception 'media_reserved_client_id'; end if;
+  if jsonb_typeof(p_assets) is distinct from 'array' then
+    raise exception 'media_assets_required';
+  end if;
+
+  select coalesce(
+    jsonb_agg(
+      case
+        when elem ? 'kind' then elem
+        else elem || jsonb_build_object('kind','image')
+      end
+      order by ord
+    ),
+    '[]'::jsonb
+  )
+  into v_assets
+  from jsonb_array_elements(p_assets) with ordinality as x(elem,ord);
+
+  v_count := jsonb_array_length(v_assets);
+  if v_count < 1 then raise exception 'media_assets_required'; end if;
+
+  select count(*)
+  into v_existing_count
+  from jsonb_array_elements(v_assets) with ordinality as x(elem,ord)
+  join ci_media_private.e5_assets a
+    on a.id = nullif(elem->>'id','')::uuid;
+
+  if v_existing_count > 0 then
+    if v_existing_count <> v_count then
+      raise exception 'media_asset_conflict';
+    end if;
+
+    if exists(
+      select 1
+      from jsonb_array_elements(v_assets) with ordinality as x(elem,ord)
+      join ci_media_private.e5_assets a
+        on a.id = nullif(elem->>'id','')::uuid
+      where a.owner_account_id is distinct from v_me
+         or a.conversation_id is distinct from p_conversation_id
+         or a.kind is distinct from lower(btrim(coalesce(elem->>'kind','image')))
+         or a.file_name is distinct from (
+           case
+             when lower(btrim(coalesce(elem->>'kind','image')))='file'
+             then nullif(left(btrim(coalesce(elem->>'file_name','')),255),'')
+             else null
+           end
+         )
+         or a.storage_key is distinct from btrim(coalesce(elem->>'storage_key',''))
+         or a.mime_type is distinct from split_part(lower(btrim(coalesce(elem->>'mime_type',''))),';',1)
+         or a.size_bytes is distinct from coalesce(nullif(elem->>'size_bytes','')::bigint,0)
+         or a.sort_index is distinct from coalesce(nullif(elem->>'sort_index','')::integer,(ord-1)::integer)
+         or (
+           a.kind='audio'
+           and a.duration_ms is distinct from nullif(elem->>'duration_ms','')::integer
+         )
+         or (
+           a.kind='image'
+           and (
+             a.content_hash is distinct from nullif(lower(btrim(coalesce(elem->>'content_hash',''))),'')
+             or a.width_px is distinct from nullif(elem->>'width_px','')::integer
+             or a.height_px is distinct from nullif(elem->>'height_px','')::integer
+           )
+         )
+    ) then
+      raise exception 'media_asset_conflict';
+    end if;
+
+    select count(distinct a.message_id), min(a.message_id::text)::uuid
+    into v_message_count,v_message_id
+    from jsonb_array_elements(v_assets) as x(elem)
+    join ci_media_private.e5_assets a
+      on a.id = nullif(elem->>'id','')::uuid;
+
+    if v_message_count <> 1 or v_message_id is null then
+      raise exception 'media_asset_conflict';
+    end if;
+
+    select * into v_message
+    from ci_media_private.e5_messages m
+    where m.id=v_message_id;
+
+    if not found
+       or v_message.client_id like '0v:%'
+       or v_message.sender_account_id is distinct from v_me
+       or v_message.conversation_id is distinct from p_conversation_id
+    then
+      raise exception 'media_asset_conflict';
+    end if;
+
+    select jsonb_agg(
+      jsonb_build_object(
+        'id',a.id,
+        'conversation_id',a.conversation_id,
+        'message_id',a.message_id,
+        'owner_account_id',a.owner_account_id,
+        'kind',a.kind,
+        'file_name',a.file_name,
+        'mime_type',a.mime_type,
+        'size_bytes',a.size_bytes,
+        'duration_ms',a.duration_ms,
+        'storage_key',a.storage_key,
+        'content_hash',a.content_hash,
+        'width_px',a.width_px,
+        'height_px',a.height_px,
+        'sort_index',a.sort_index,
+        'created_at',a.created_at,
+        'updated_at',a.updated_at,
+        'deleted_at',a.deleted_at,
+        'version',a.version
+      )
+      order by ord
+    )
+    into v_media
+    from jsonb_array_elements(v_assets) with ordinality as x(elem,ord)
+    join ci_media_private.e5_assets a
+      on a.id = nullif(elem->>'id','')::uuid;
+
+    return jsonb_build_object(
+      'idempotent_reuse',true,
+      'message',jsonb_build_object(
+        'id',v_message.id,
+        'conversation_id',v_message.conversation_id,
+        'sender_account_id',v_message.sender_account_id,
+        'client_id',v_message.client_id,
+        'body',v_message.body,
+        'created_at',v_message.created_at,
+        'updated_at',v_message.updated_at,
+        'deleted_at',v_message.deleted_at,
+        'version',v_message.version
+      ),
+      'media',coalesce(v_media,'[]'::jsonb)
+    );
+  end if;
+
+  return ci_media_private.e5_legacy_assets_send(
+    p_app_session_id,
+    p_conversation_id,
+    p_client_id,
+    p_body,
+    v_assets
+  );
+end;
+$function$;
+
+
+-- MEDIA-SEND-01 E5: private ticket/commit candidate, NOT APPLIED.
+-- Requires resolver f8a5699 and canonical core 4dd0091. No new public RPC.
+-- Reserve/attestation service and immutable upload policy are NOT implemented.
+-- Only the trusted owner may populate tickets/proofs after verifying actual bytes.
+-- Do not grant browsers access or deploy this proposal as a standalone migration.
+CREATE TABLE ci_media_private.media_0v_ticket_e5 (
+ actor uuid NOT NULL,
+ client_id text NOT NULL CHECK(client_id ~ '^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+ auth_session_id uuid NOT NULL, auth_user_id uuid NOT NULL,
+ room uuid NOT NULL, contact_id uuid NOT NULL,
+ actor_version integer NOT NULL, contact_version integer NOT NULL,
+ body text NOT NULL CHECK(body=btrim(body) AND char_length(body)<=8000),
+ manifest jsonb NOT NULL CHECK(jsonb_typeof(manifest)='array' AND jsonb_array_length(manifest) BETWEEN 1 AND 8),
+ expires_at timestamptz NOT NULL,
+ proof jsonb, receipt jsonb,
+ PRIMARY KEY(actor,client_id)
+);
+ALTER TABLE ci_media_private.media_0v_ticket_e5 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON ci_media_private.media_0v_ticket_e5 FROM PUBLIC,anon,authenticated;
+
+CREATE FUNCTION ci_media_private.commit_0v_media_e5(p_room uuid,p_client_id text,p_body text,p_manifest jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path TO ''
+AS $commit$
+DECLARE
+ scope record;
+ t ci_media_private.media_0v_ticket_e5%rowtype;
+ result jsonb;
+ a jsonb; p jsonb; ord bigint;
+ seen uuid[] := '{}';
+ asset_id uuid; m_id uuid; stored_count bigint;
+ actor_revision integer; contact_revision integer;
+BEGIN
+ SELECT * INTO STRICT scope FROM ci_media_private.resolve_0v_media_admin(p_room);
+ IF p_client_id IS NULL OR p_client_id !~ '^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+ OR p_body IS NULL OR p_body<>btrim(p_body) OR char_length(p_body)>8000
+ OR jsonb_typeof(p_manifest) IS DISTINCT FROM 'array'
+ THEN RAISE EXCEPTION 'media_invalid_request'; END IF;
+ IF jsonb_array_length(p_manifest) NOT BETWEEN 1 AND 8 THEN RAISE EXCEPTION 'media_invalid_count'; END IF;
+
+ -- Resolver holds the actual account/session/contact/room rows locked.
+ -- Existing account versions are conservative revision fences; unrelated
+ -- account edits may invalidate a ticket. Do not silently rebind one.
+ SELECT version INTO STRICT actor_revision FROM ci_media_private.e5_accounts WHERE id=scope.account_id;
+ SELECT version INTO STRICT contact_revision FROM ci_media_private.e5_accounts WHERE id=scope.contact_id;
+ SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5
+ WHERE actor=scope.account_id AND client_id=p_client_id FOR UPDATE;
+ IF t.auth_session_id IS DISTINCT FROM scope.auth_session_id
+ OR t.auth_user_id IS DISTINCT FROM auth.uid()
+ OR t.room IS DISTINCT FROM p_room OR t.contact_id IS DISTINCT FROM scope.contact_id
+ OR t.actor_version IS DISTINCT FROM actor_revision OR t.contact_version IS DISTINCT FROM contact_revision
+ OR t.body IS DISTINCT FROM p_body OR t.manifest IS DISTINCT FROM p_manifest
+ THEN RAISE EXCEPTION 'media_ticket_scope_or_manifest_conflict'; END IF;
+ IF t.receipt IS NULL AND t.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'media_ticket_expired'; END IF;
+ IF jsonb_typeof(t.proof) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'media_proof_required'; END IF;
+ IF jsonb_array_length(t.proof)<>jsonb_array_length(p_manifest) THEN RAISE EXCEPTION 'media_proof_count'; END IF;
+
+ -- Each proof must be derived by the trusted byte verifier from the exact
+ -- object version; storage metadata alone does not establish a digest.
+ FOR a,ord IN SELECT value,ordinality FROM jsonb_array_elements(p_manifest) WITH ORDINALITY LOOP
+  p:=t.proof->((ord-1)::int);
+  asset_id:=(a->>'id')::uuid;
+  IF asset_id IS NULL OR asset_id=ANY(seen) OR (a->>'kind') IS DISTINCT FROM 'image'
+  OR (a->>'storage_key') IS DISTINCT FROM (scope.account_id::text||'/'||p_room::text||'/'||asset_id::text)
+  OR coalesce(a->>'mime_type','') NOT IN ('image/jpeg','image/png')
+  OR coalesce(a->>'content_hash','') !~ '^[0-9a-f]{64}$'
+  OR coalesce(a->>'size_bytes','') !~ '^[0-9]{1,8}$'
+  OR coalesce(a->>'width_px','') !~ '^[0-9]{1,4}$'
+  OR coalesce(a->>'height_px','') !~ '^[0-9]{1,4}$'
+  OR (a->>'sort_index') IS DISTINCT FROM (ord-1)::text
+  THEN RAISE EXCEPTION 'media_invalid_manifest'; END IF;
+  IF (a->>'size_bytes')::bigint NOT BETWEEN 1 AND 15728640
+  OR (a->>'width_px')::int NOT BETWEEN 1 AND 4096
+  OR (a->>'height_px')::int NOT BETWEEN 1 AND 4096
+  OR (a->>'width_px')::bigint*(a->>'height_px')::bigint>4000000
+  OR jsonb_typeof(p) IS DISTINCT FROM 'object'
+  OR NOT (p @> jsonb_build_object('storage_key',a->'storage_key','content_hash',a->'content_hash','size_bytes',a->'size_bytes','mime_type',a->'mime_type','width_px',a->'width_px','height_px',a->'height_px'))
+  OR coalesce(p->>'object_version','') IN ('','pending')
+  THEN RAISE EXCEPTION 'media_proof_mismatch'; END IF;
+  seen:=array_append(seen,asset_id);
+  PERFORM 1 FROM storage.objects o
+  WHERE o.id=(p->>'object_id')::uuid AND o.bucket_id='ci-media-e5'
+  AND o.name=a->>'storage_key' AND o.owner_id=auth.uid()::text
+  AND o.version=p->>'object_version' AND o.archived_at IS NULL AND NOT o.is_delete_marker
+  AND split_part(lower(coalesce(o.metadata->>'mimetype','')),';',1)=a->>'mime_type'
+  AND coalesce((o.metadata->>'size')::bigint,(o.metadata->>'contentLength')::bigint,0)=(a->>'size_bytes')::bigint
+  FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'media_object_version_conflict'; END IF;
+ END LOOP;
+ PERFORM 1 FROM ci_media_private.resolve_0v_media_admin(p_room);
+ IF t.receipt IS NULL THEN
+  IF t.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'media_ticket_expired'; END IF;
+  result:=ci_media_private.media_assets_send_core_e5(scope.account_id,p_room,p_client_id,p_body,p_manifest,true);
+ ELSE
+  result:=t.receipt;
+ END IF;
+
+ -- Canonical read and receipt persistence are in the same transaction.
+ -- No second message/asset insert and no manually duplicated outbox event.
+ m_id:=(result->'message'->>'id')::uuid;
+ PERFORM 1 FROM ci_media_private.e5_messages m WHERE m.id=m_id
+ AND m.sender_account_id=scope.account_id AND m.conversation_id=p_room
+ AND m.client_id=p_client_id AND m.body=p_body AND m.deleted_at IS NULL
+ AND to_jsonb(m) @> (result->'message') FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'media_receipt_message_conflict'; END IF;
+ PERFORM 1 FROM ci_media_private.e5_assets ma WHERE ma.message_id=m_id FOR SHARE;
+ SELECT count(*) INTO stored_count FROM ci_media_private.e5_assets ma WHERE ma.message_id=m_id;
+ IF stored_count<>jsonb_array_length(p_manifest) OR jsonb_typeof(result->'media') IS DISTINCT FROM 'array'
+ THEN RAISE EXCEPTION 'media_receipt_count_conflict'; END IF;
+ IF jsonb_array_length(result->'media')<>stored_count THEN RAISE EXCEPTION 'media_receipt_count_conflict'; END IF;
+ FOR a,ord IN SELECT value,ordinality FROM jsonb_array_elements(p_manifest) WITH ORDINALITY LOOP
+  p:=result->'media'->((ord-1)::int);
+  IF (p @> a) IS DISTINCT FROM true THEN RAISE EXCEPTION 'media_receipt_manifest_conflict'; END IF;
+  PERFORM 1 FROM ci_media_private.e5_assets ma WHERE ma.id=(a->>'id')::uuid
+  AND ma.message_id=m_id AND ma.owner_account_id=scope.account_id AND ma.conversation_id=p_room
+  AND ma.deleted_at IS NULL AND to_jsonb(ma) @> p FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'media_receipt_asset_conflict'; END IF;
+ END LOOP;
+ IF t.receipt IS NULL THEN
+  UPDATE ci_media_private.media_0v_ticket_e5 SET receipt=result WHERE actor=scope.account_id AND client_id=p_client_id;
+ END IF;
+ RETURN result;
+END;
+$commit$;
+REVOKE ALL ON FUNCTION ci_media_private.commit_0v_media_e5(uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+-- Pending: prove trusted reserve and attestation provenance, immutable object
+-- lifecycle, same-key concurrent replay, conflicting/deleted receipt rejection,
+-- legacy wrapper privileges and trigger parity on production-shaped staging.
+-- No production migration, no grants, no KB4 or bank/ledger changes.
+
+revoke all on function ci_media_private.e5_legacy_assets_send(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
+revoke all on function ci_media_private.e5_legacy_images_send(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
+""")
+e5_app=str(uuid.uuid4())
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
