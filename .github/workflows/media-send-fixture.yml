@@ -49,3 +49,18 @@ jobs:
       - run: PGPASSWORD=fixture_only psql -h localhost -U postgres -d media_fixture_ci -X -v ON_ERROR_STOP=1 -f fixtures/media-send/worker-role-test.sql
 
       - run: PGPASSWORD=fixture_only psql -h localhost -U postgres -d media_fixture_ci -X -v ON_ERROR_STOP=1 -f fixtures/media-send/quick-recipient-test.sql
+
+      - name: Verify general batch bridge against isolated PostgreSQL and local files
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGDATABASE: media_fixture_ci
+          PGPASSWORD: fixture_only
+          MEDIA_FIXTURE_CI: '1'
+        run: |
+          test "$(psql -X -Atc 'select current_database()')" = media_fixture_ci
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE forward_fixture_ci'
+          PGDATABASE=forward_fixture_ci psql -X -v ON_ERROR_STOP=1 -f fixtures/media-send/batch_transaction_fixture.sql
+          python fixtures/media-send/batch_postgres_bridge_fixture.py
+          test "$(psql -X -Atc 'select current_database()')" = media_fixture_ci
