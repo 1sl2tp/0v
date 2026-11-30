@@ -154,9 +154,24 @@ function adapter(conf){
    const buffers=files.map(x=>({name:x.name,mimeType:x.mimeType,buffer:Buffer.from(x.b64,'base64')}));
    if(count===8)assert(buffers[0].buffer.length>=1024*1024,'large image at least 1 MiB');
    await sender.locator('#draft').fill(label);
-   const chooser=sender.waitForEvent('filechooser');await sender.locator('#mediaBtn').click();await (await chooser).setFiles(buffers);
+   // Exercise the real DraftMedia ingestion owner via each source; clipboard/drop events
+   // are synthetic browser events with actual JPEG/PNG bytes, not native OS clipboard claims.
+   const source=[1,4,8].includes(count)?'paste-files':[2,5].includes(count)?'drop':count===7?'paste-items':'picker';
+   if(source==='picker'){
+    const chooser=sender.waitForEvent('filechooser');await sender.locator('#mediaBtn').click();await (await chooser).setFiles(buffers);
+   }else{
+    const accepted=await sender.evaluate(({files,source})=>{
+     const blobs=files.map(f=>new File([Uint8Array.from(atob(f.b64),c=>c.charCodeAt(0))],f.name,{type:f.mimeType}));
+     const paste=source.startsWith('paste'),target=document.querySelector(paste?'#draft':'#composer');
+     const transfer={types:['Files'],files:source==='paste-items'?[]:blobs,items:blobs.map(file=>({kind:'file',type:file.type,getAsFile:()=>file})),getData:()=>''};
+     const event=new Event(paste?'paste':'drop',{bubbles:true,cancelable:true});
+     Object.defineProperty(event,paste?'clipboardData':'dataTransfer',{value:transfer});
+     target.dispatchEvent(event);return event.defaultPrevented;
+    },{files,source});
+    assert.equal(accepted,true,'attachment event must be consumed');
+   }
    await sender.waitForFunction(n=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===n&&!document.querySelector('#composer .send').disabled,count,{timeout:30000});
-   await sender.locator('#composer .send').click();
+   assert.equal(await sender.locator('#draft').inputValue(),label);\n   console.log('LOCAL E4 SOURCE '+name+' '+count+' '+source+' staged='+count);\n   await sender.locator('#composer .send').click();
    if(count===8){await sender.getByText('Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.',{exact:true}).waitFor({timeout:30000});assert.equal(await sender.locator('[data-draft-media] .draft-media-item').count(),8);assert.equal(await sender.locator('#draft').inputValue(),label);await sender.locator('#composer .send').click()}
    await sender.waitForFunction(()=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===0&&document.querySelector('#draft').value==='',null,{timeout:30000});
    const {message_id,attempts}=await ask('status',name);assert(/^[0-9a-f-]{36}$/.test(message_id));assert.equal(attempts,count===8?2:1);
