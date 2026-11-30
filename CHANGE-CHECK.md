@@ -1284,3 +1284,7 @@ PR #340 exact head 8136b04: 4/5 workflows passed; API 46333497172 job 1415684451
 
 ## PAGES-ACCEPTED-MAIN-02 — first-parent release provenance (2026-11-30)
 PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46340271353 job 141590022533 failed at expected exactly one owner merged PR for manifest commit. GitHub path history for version.json returns 8136b04 (feature commit), while /commits/905d9ff/pulls identifies exactly owner PR #340. Correct git log to --first-parent so the main version transition is selected for both merge and squash. Retain all owner, exact head 5/5, public bytes, source freshness and rollback gates. No runtime/version/snapshot/KB4/backend/SQL/ledger changes. Existing main v13.300 not yet publicly verified. Recovery PR inspect, merge and HTTP proof pending. Rollback workflow only if regression; no runtime rollback implied.
+
+
+## v13.301 candidate — MOBILE-MEDIA-VIEW-02
+- E0 source: index fdfce03, lines 1060/1082/1334, two user screenshots. Patch confined to Media viewer fit CSS/paint and Message focus presentation; native focus cause not yet reproduced. Existing Popup/Scroll, data/cache, SQL, ledger and keyboard owners unchanged. RULES updated before release, Astryx Stack and Adobe selection source read. No local browser/audit-design execution available in this connector; CI and native device pending. Technical bill mirror and version snapshot synchronized for release gate, no bill-specific change. Rollback v13.300. Coordinate #276 candidate version before its later release.
