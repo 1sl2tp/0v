@@ -1272,3 +1272,11 @@ Base #336 squash f07b403; exact-head CI 5/5 success, Chromium/WebKit mobile dire
 
 ## v13.299 — MEDIA-PARENT-02 E1 adaptive image layout
 - KB4 byte-identical 4/4 vs accepted v13.298 main 32ff06f. Index, technical bill mirror, snapshot same blob 1d401f8c4e51c89b9e384bf84962d5e0c01172bd. New media scope only; no change to bill finance, SQL, cache transport or sổ thu. Existing CI assertions retained and expanded, no lowered threshold. Actual browser/native results pending; revert v13.298 if regression.
+
+
+## v13.300 candidate — MOBILE-THREAD-COMPOSER-GAP-01 (2026-11-30)
+User reports message edge too close to composer. E0 source audit v13.299 dba988a: floating thread has 12px tail padding but live clip ends exactly at measured composer reserve; scrolling content can touch frame. E1 candidate: existing thread layout owns --thread-composer-gap (desktop unchanged 12px, mobile 16px); live mobile clip stops 12px above frame, leaving 4px tolerance before settled tail. Padding and scroll-padding consume same token, read-visibility bounds exclude clipped strip; no new scroll/viewport writer, timer, inset or composer geometry change. G48/G74 use token; existing live fixture tests single and expanded gap, retain earlier assertions. Re-read pinned Astryx Stack c56d72759ad2f6f86102228e22c3123530b32894 (parent padding) and Adobe Virtualizer 3959c1cc7666f0384d31af2c770c6902662cdcb1 (visible rect/anchor). KB-LOCK four protected ranges byte-identical versus main. Browser CI/audit-design, physical iPhone Safari/PWA, Pages pending; no production/SQL/financial changes. Rollback v13.299; coordinate version with other in-flight v13.300 work before merge. No device reproduction claimed.
+
+
+### MOBILE-THREAD-COMPOSER-GAP-01 — CI correction
+PR #340 exact head 8136b04: 4/5 workflows passed; API 46333497172 job 141568445145 failed solely checks.version=false in audit-design.cjs (RULES active index still v13.299 while HTML v13.300). All reported other boolean checks passed; browser and snapshot steps were skipped. Correct active index version, retain all existing tests, geometry tokens and KB4 code unchanged. Exact new-head CI, browser, Pages and E4 pending.
