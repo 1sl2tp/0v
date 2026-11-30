@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.299)
+## 00. Chỉ mục rule đang có hiệu lực (v13.300)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2231,3 +2231,7 @@ E0 #310 9b15010 2/2, job 140897388929, 64/64, KB baseline true; squash 0f6c39f. 
 
 ## v13.300 candidate — MOBILE-THREAD-COMPOSER-GAP-01 (2026-11-30)
 User reports message edge too close to composer. E0 source audit v13.299 dba988a: floating thread has 12px tail padding but live clip ends exactly at measured composer reserve; scrolling content can touch frame. E1 candidate: existing thread layout owns --thread-composer-gap (desktop unchanged 12px, mobile 16px); live mobile clip stops 12px above frame, leaving 4px tolerance before settled tail. Padding and scroll-padding consume same token, read-visibility bounds exclude clipped strip; no new scroll/viewport writer, timer, inset or composer geometry change. G48/G74 use token; existing live fixture tests single and expanded gap, retain earlier assertions. Re-read pinned Astryx Stack c56d72759ad2f6f86102228e22c3123530b32894 (parent padding) and Adobe Virtualizer 3959c1cc7666f0384d31af2c770c6902662cdcb1 (visible rect/anchor). KB-LOCK four protected ranges byte-identical versus main. Browser CI/audit-design, physical iPhone Safari/PWA, Pages pending; no production/SQL/financial changes. Rollback v13.299; coordinate version with other in-flight v13.300 work before merge. No device reproduction claimed.
+
+
+### MOBILE-THREAD-COMPOSER-GAP-01 — CI correction
+PR #340 exact head 8136b04: 4/5 workflows passed; API 46333497172 job 141568445145 failed solely checks.version=false in audit-design.cjs (RULES active index still v13.299 while HTML v13.300). All reported other boolean checks passed; browser and snapshot steps were skipped. Correct active index version, retain all existing tests, geometry tokens and KB4 code unchanged. Exact new-head CI, browser, Pages and E4 pending.
