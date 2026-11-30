@@ -729,6 +729,11 @@ button[data-button-text-weight=medium]{font-weight:var(--weight-medium)}
 [data-media-viewer-stage]{touch-action:none;user-select:none;cursor:grab}
 [data-media-viewer-stage][data-media-gesture=pan],[data-media-viewer-stage][data-media-gesture=pinch]{cursor:grabbing}
 [data-media-viewer-stage]>img{touch-action:none;user-select:none;-webkit-user-drag:none}
+[data-media-viewer-nav]{text-align:center;margin-top:4px}
+[data-media-viewer-exports]>button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;border:1px solid var(--line);border-radius:var(--control-radius)}
+[data-media-export-status]{min-height:1.4em;text-align:center;overflow-wrap:anywhere}
+[data-media-viewer-nav]>button,[data-media-viewer-controls]>button{min-height:44px;min-width:44px}
+[data-media-viewer-nav]>button:disabled,[data-media-viewer-exports]>button:disabled{opacity:.42}
 [data-media-parent=true]{gap:var(--media-grid-gap,4px)}
 /* SCROLL-01 S2: live image slots reserve geometry before downloads; a single bill reserves a portrait frame in narrow layout and uses the existing paired frame in wide layout. */
 [data-live-fixed-image="true"]{width:min(320px,100%);min-width:0;max-width:100%;flex:0 0 auto}
@@ -1057,7 +1062,7 @@ html[data-floating] #app>[data-ui-slot~="conversation"] [data-ui-slot~="message"
  #app>[data-ui-slot~="conversation"] [data-live-fixed-image=true] [data-image-state=idle] [data-fixed-image-status]{font-size:0}
  /* MOBILE-MEDIA-VIEW-01: cache/decode progress is quiet; network and retry remain explicit. */
  #app[data-live-chat=true] [data-live-fixed-image=true] [data-image-state=loading]:not([data-image-phase=network]) [data-fixed-image-status]{font-size:0}
- [data-media-viewer-stage][data-mobile-live-viewer=true]{--media-view-cap-w:min(max(1px,calc(var(--popup-width,100vw) - 56px)),608px);--media-view-cap-h:min(64dvh,max(1px,calc(var(--popup-height,100dvh) - 176px)));width:min(var(--media-view-cap-w),calc(var(--media-view-cap-h) * var(--media-view-ratio,1)),var(--media-view-source-width,640px));height:min(var(--media-view-cap-h),calc(var(--media-view-cap-w) / var(--media-view-ratio,1)),var(--media-view-source-height,640px));min-height:0;margin-inline:auto;background:transparent}
+ [data-media-viewer-stage][data-mobile-live-viewer=true]{--media-view-cap-w:min(max(1px,calc(var(--popup-width,100vw) - 56px)),608px);--media-view-cap-h:min(64dvh,max(1px,calc(var(--popup-height,100dvh) - 296px)));width:min(100%,var(--media-view-cap-w),calc(var(--media-view-cap-h) * var(--media-view-ratio,1)),var(--media-view-source-width,640px));height:auto;aspect-ratio:var(--media-view-ratio,1);min-height:0;margin-inline:auto;background:transparent}
 }
 /* MOBILE-POPUP-01: the Popup parent owns mobile width and spacing; native dialog owns focus. */
 @media(max-width:767px){
@@ -1327,7 +1332,20 @@ image({src,width,height,alt='',lazy=true}){const img=make('img');img.alt=alt;img
   finish(state);if(state==='loading')this.fixedImagePhase(slot,'queue')},
 
  sample(width,height){return {width,height,alt:'Ảnh mẫu '+width+' × '+height,src:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'"><rect width="100%" height="100%" fill="#ddd"/><circle cx="'+width/2+'" cy="'+height/2+'" r="'+Math.min(width,height)/4+'" fill="#999"/></svg>')}},
+ viewerSources(source,fallback){
+  const thread=source.closest('#app[data-live-chat=true] #messages'),group=source.closest('[data-live-image-group]');
+  if(!thread||!group||group.closest('[data-live-fixed-bill],[data-live-bill-message],[data-live-bill-pair]'))return fallback;
+  const ready=[...thread.querySelectorAll('[data-live-image-group] [data-image-state=ready]>img')].filter(img=>img.complete&&img.naturalWidth>0&&!img.closest('[data-live-fixed-bill],[data-live-bill-message],[data-live-bill-pair]'));
+  return ready.includes(source)?ready:fallback;
+ },
+ async viewerExport(source,signal){
+  const url=source.currentSrc||source.src;if(!/^(blob:|data:image\/)/i.test(url))throw Error('local image unavailable');
+  const response=await fetch(url,{signal});if(!response.ok)throw Error('local image unavailable');
+  const blob=this.imageBlob(await response.blob());if(!blob||!blob.size)throw Error('unsupported image');
+  return new File([blob],'anh-tin-nhan.'+(blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]),{type:blob.type});
+ },
  openImage(source,sources=[source],index=0){
+  sources=this.viewerSources(source,sources);index=sources.indexOf(source);if(index<0){sources=[source];index=0}
   const controller=this,stage=make('div','','', 'Media');stage.dataset.mediaViewerStage='true';
   const mobileLive=!!source.closest('#app[data-live-chat=true] #messages')&&matchMedia('(max-width:767px)').matches;const entryRoom=mobileLive?messages.dataset.liveRoom:null,entryEpoch=mobileLive?navigationEpoch:null,entryPosition=mobileLive?ScrollController.savedPosition():null;if(mobileLive)stage.dataset.mobileLiveViewer='true';
   const full=this.image({src:source.currentSrc||source.src,width:source.naturalWidth||source.width,height:source.naturalHeight||source.height,alt:source.alt,lazy:false});stage.append(full);
@@ -1357,15 +1375,23 @@ image({src,width,height,alt='',lazy=true}){const img=make('img');img.alt=alt;img
   function onEnd(e){if(!pointers.has(e.pointerId))return;const start=swipeStart;swipeStart=null;const dx=start?e.clientX-start.x:0,dy=start?e.clientY-start.y:0;const step=mobileLive&&e.type==='pointerup'&&start?.id===e.pointerId&&pointers.size===1&&zoom===1&&performance.now()-start.at<=700&&Math.abs(dx)>=48&&Math.abs(dx)>Math.abs(dy)*1.5?Math.sign(-dx):0;pointers.delete(e.pointerId);rebase();if(step)go(step)}
   for(const [name,handler] of [['pointerdown',onDown],['pointermove',onMove],['pointerup',onEnd],['pointercancel',onEnd],['lostpointercapture',onEnd]])stage.addEventListener(name,handler,{signal:listeners.signal});
   const pageLabel=Typography.create({role:'caption',text:(index+1)+' / '+sources.length});
-  function go(delta){const next=index+delta;if(next<0||next>=sources.length)return;index=next;source=sources[index];angle=0;pointers.clear();rebase();full.width=source.naturalWidth||source.width;full.height=source.naturalHeight||source.height;full.alt=source.alt;full.src=source.currentSrc||source.src;reset();pageLabel.textContent=(index+1)+' / '+sources.length;prev.disabled=index===0;nextButton.disabled=index===sources.length-1;stage.dataset.mediaIndex=String(index)}
+  const exportStatus=Typography.create({role:'caption',text:'Đang chuẩn bị ảnh…'});exportStatus.setAttribute('aria-live','polite');exportStatus.dataset.mediaExportStatus='true';
+  let exportFile=null,exportEpoch=0,exportAbort=null;
+  const save=Button.create({text:'Lưu ảnh',icon:'save',disabled:true,onClick:()=>{if(!exportFile||disposed)return;const url=URL.createObjectURL(exportFile),a=document.createElement('a');a.href=url;a.download=exportFile.name;document.body.append(a);try{a.click();exportStatus.textContent='Đã yêu cầu lưu ảnh.'}catch{exportStatus.textContent='Không thể lưu ảnh.'}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}}});
+  const share=Button.create({text:'Chia sẻ',icon:'share',disabled:true,onClick:()=>{if(!exportFile||disposed||!navigator.share)return;const epoch=exportEpoch;try{Promise.resolve(navigator.share({files:[exportFile]})).then(()=>{if(!disposed&&epoch===exportEpoch)exportStatus.textContent='Đã mở chia sẻ ảnh.'},e=>{if(!disposed&&epoch===exportEpoch&&e?.name!=='AbortError')exportStatus.textContent='Không thể chia sẻ ảnh. Hãy dùng Lưu ảnh.'})}catch{exportStatus.textContent='Không thể chia sẻ ảnh. Hãy dùng Lưu ảnh.'}}});
+  function prepareExport(){const epoch=++exportEpoch;exportAbort?.abort();exportAbort=new AbortController();exportFile=null;save.disabled=share.disabled=true;exportStatus.textContent='Đang chuẩn bị ảnh…';controller.viewerExport(source,exportAbort.signal).then(file=>{if(disposed||epoch!==exportEpoch)return;exportFile=file;save.disabled=false;let canShare=false;try{canShare=typeof navigator.share==='function'&&(!navigator.canShare||navigator.canShare({files:[file]}))}catch{}share.disabled=!canShare;exportStatus.textContent=canShare?'':'Thiết bị không hỗ trợ chia sẻ tệp.'},()=>{if(!disposed&&epoch===exportEpoch)exportStatus.textContent='Không thể lấy tệp ảnh để lưu hoặc chia sẻ.'})}
+  function go(delta){const next=index+delta;if(next<0||next>=sources.length)return;index=next;source=sources[index];angle=0;pointers.clear();rebase();full.width=source.naturalWidth||source.width;full.height=source.naturalHeight||source.height;full.alt=source.alt;full.src=source.currentSrc||source.src;reset();pageLabel.textContent=(index+1)+' / '+sources.length;prev.disabled=index===0;nextButton.disabled=index===sources.length-1;stage.dataset.mediaIndex=String(index);prepareExport()}
   const prev=Button.create({text:'‹',label:'Ảnh trước',onClick:()=>go(-1)}),nextButton=Button.create({text:'›',label:'Ảnh tiếp',onClick:()=>go(1)});prev.disabled=index===0;nextButton.disabled=index===sources.length-1;stage.dataset.mediaIndex=String(index);
-  const controls=Layout.create({kind:'row',gap:'xs',wrap:true,children:[
-   ...(sources.length>1?[prev,pageLabel,nextButton]:[]),Button.create({text:'−',label:'Thu nhỏ',onClick:()=>zoomAt(zoom-.5,center())}),
+  stage.dataset.mediaCount=String(sources.length);
+  const navigation=Layout.create({kind:'grid',columns:3,gap:'xs',align:'center',children:[prev,pageLabel,nextButton]});navigation.dataset.mediaViewerNav='true';
+  const controls=Layout.create({kind:'row',gap:'xs',wrap:true,align:'center',justify:'center',children:[
+   Button.create({text:'−',label:'Thu nhỏ',onClick:()=>zoomAt(zoom-.5,center())}),
    Button.create({text:'+',label:'Phóng to',onClick:()=>zoomAt(zoom+.5,center())}),
    Button.create({text:'Vừa khung',onClick:reset}),
-   Button.create({text:'Xoay 90°',onClick:()=>{const next=(angle+90)%360;try{if(!source.complete||!source.naturalWidth)return;if(controller.rotate(source,full,next)){angle=next;reset()}}catch{label.textContent='Không thể xoay ảnh'}}}),label]});
-  paint();const releaseSources=this.retainViewerSources(sources);let dialog;try{dialog=Popup.open({type:'media',title:'Xem ảnh',content:[stage,controls],onDispose:reason=>{releaseSources();disposed=true;observer?.disconnect();listeners.abort();pointers.clear();gesture=null;swipeStart=null;if(reason==='close'&&mobileLive&&!entryPosition.pinned&&entryPosition.reading)requestAnimationFrame(()=>{if(navigationEpoch===entryEpoch&&messages.dataset.liveRoom===entryRoom&&app.dataset.screen==='chat'&&!app.hidden&&!PopupController.active&&!ScrollController.following()&&!ScrollController.interacting())ScrollController.restoreReadingAnchor(messages,entryPosition.reading,entryPosition.top)})}})}catch(error){releaseSources();listeners.abort();throw error}
-  if(!dialog){releaseSources();listeners.abort();return null}observer=new ResizeObserver(paint);observer.observe(stage);full.addEventListener('load',paint,{signal:listeners.signal});paint();return dialog
+   Button.create({text:'Xoay 90°',onClick:()=>{const next=(angle+90)%360;try{if(!source.complete||!source.naturalWidth)return;if(controller.rotate(source,full,next)){angle=next;reset()}}catch{label.textContent='Không thể xoay ảnh'}}}),label]});controls.dataset.mediaViewerControls='true';
+  const exports=Layout.create({kind:'grid',columns:2,gap:'xs',children:[save,share]});exports.dataset.mediaViewerExports='true';
+  paint();const releaseSources=this.retainViewerSources(sources);let dialog;try{dialog=Popup.open({type:'media',title:'Xem ảnh',content:[stage,navigation,controls,exports,exportStatus],onDispose:reason=>{releaseSources();disposed=true;exportAbort?.abort();exportFile=null;observer?.disconnect();listeners.abort();pointers.clear();gesture=null;swipeStart=null;if(reason==='close'&&mobileLive&&!entryPosition.pinned&&entryPosition.reading)requestAnimationFrame(()=>{if(navigationEpoch===entryEpoch&&messages.dataset.liveRoom===entryRoom&&app.dataset.screen==='chat'&&!app.hidden&&!PopupController.active&&!ScrollController.following()&&!ScrollController.interacting())ScrollController.restoreReadingAnchor(messages,entryPosition.reading,entryPosition.top)})}})}catch(error){releaseSources();listeners.abort();throw error}
+  if(!dialog){releaseSources();listeners.abort();return null}prepareExport();observer=new ResizeObserver(paint);observer.observe(stage);full.addEventListener('load',paint,{signal:listeners.signal});paint();return dialog
  },
  video({src='',label='Video mẫu'}={}){const el=document.createElement('video');FamilyRegistry.mark(el,'Media');el.controls=true;el.playsInline=true;el.preload='metadata';el.autoplay=false;el.setAttribute('aria-label',label);el.dataset.mediaPart='video';if(src)el.src=src;return el},
  releaseVideo(el){el.pause();el.removeAttribute('src');el.load()},
@@ -2599,36 +2625,7 @@ const DraftMedia=(()=>{
  const end=id=>{if(loadingOwner!==id)return false;loadingOwner=null;return true};
  const pending=id=>loadingOwner===id, busy=()=>loadingOwner!==null;
  const any=()=>busy()||[...rooms.values()].some(x=>x.length);
- // MEDIA-DRAFT-02: one ordered ingestion owner for all attachment sources.
- async function ingest(id,files,{allowFiles,valid,onState}){
-  if(!valid()||!files.length)return {status:'stale'};
-  if(!begin(id))return {status:'busy'};
-  const staged=[];let accepted=0,rejected=0,overflow=0;
-  try{
-   onState(true);
-   for(const file of files){
-    if(!valid())return {status:'stale'};
-    const kind=MediaController.draftKind(file,allowFiles);
-    if(!kind){rejected++;continue}
-    if(list(id).length+staged.length>=limit){overflow++;continue}
-    const alt=file.name||'Ảnh đính kèm';
-    // Take ownership of exact bytes before a native chooser can release its File backing.
-    let owned;try{const bytes=await file.arrayBuffer();if(!valid())return {status:'stale'};if(bytes.byteLength!==file.size){rejected++;continue}owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)})}catch{rejected++;continue}
-    if(kind!=='image'){staged.push({kind,blob:owned,alt,mime:owned.type});continue}
-    const blob=MediaController.imageBlob(owned);if(!blob){rejected++;continue}
-    let src=URL.createObjectURL(blob);
-    try{const img=new Image();img.src=src;await img.decode();
-     if(!valid())return {status:'stale'};
-     if(!img.naturalWidth||!img.naturalHeight){rejected++;continue}
-     staged.push({kind,blob,src,width:img.naturalWidth,height:img.naturalHeight,alt,mime:MediaController.normalizeMime(blob.type)});src=null
-    }catch{rejected++}finally{if(src)URL.revokeObjectURL(src)}
-   }
-   if(!valid())return {status:'stale'};
-   for(const item of staged){if(add(id,item)){accepted++;item.src=null}else overflow++}
-   return {status:'done',accepted,rejected,overflow}
-  }finally{for(const item of staged)if(item.src)URL.revokeObjectURL(item.src);end(id);onState(false)}
- }
- return Object.freeze({list,add,remove,take,any,limit,maxBytes,begin,end,pending,busy,ingest})
+ return Object.freeze({list,add,remove,take,any,limit,maxBytes,begin,end,pending,busy})
 })();
 function renderDraftMedia(){
  const rail=document.querySelector('[data-draft-media]');if(!rail)return;const items=DraftMedia.list(active),owner=active,prior=rail.dataset.owner===owner?rail.scrollLeft:0;rail.dataset.owner=owner;rail.replaceChildren();rail.hidden=!items.length;draftForm.dataset.hasAttachments=String(Boolean(items.length));draftForm.dataset.mediaPending=String(DraftMedia.pending(owner));
@@ -3524,7 +3521,7 @@ function mountLiveChat(root){
  livePickerContext=()=>scope&&selected?scope:null;
  livePickerValid=session=>!!session&&scope===session;
  liveAttachmentStarted=owner=>attachmentRooms.add(owner);
- liveAttachmentFinished=(owner,session=scope)=>{if(scope&&selected)updateComposer();if(scope===session&&owner===selected)setSendStatus(DraftMedia.list(owner).length?'Tệp đang ở bản nháp. API gửi media chưa kết nối.':'')};
+ liveAttachmentFinished=owner=>{if(owner===selected)setSendStatus(DraftMedia.list(owner).length?'Tệp đang ở bản nháp. API gửi media chưa kết nối.':'')};
  function updateComposer(){if(selected)renderDraftMedia();else{$live('[data-draft-media]').replaceChildren();$live('[data-draft-media]').hidden=true}resizeDraft();mediaTrigger.disabled=DraftMedia.busy()||!selected}
  draft.addEventListener('input',()=>{if(selected)drafts.set(selected,draft.value);updateComposer()});
  draft.addEventListener('compositionend',updateComposer);
@@ -4117,7 +4114,7 @@ function beginSharedNavigation(where,save,switching=false){
 // One native picker. The + button owns activation; the co-located file input is its native anchor.
 const mediaTrigger=$('#mediaBtn'),photoInput=make('input');
 photoInput.type='file';photoInput.accept='image/*';if(isLive)photoInput.accept=['image/*','audio/*',...MediaController.draftFileMimes()].join(',');photoInput.multiple=true;photoInput.dataset.draftMediaPicker='true';photoInput.tabIndex=-1;photoInput.setAttribute('aria-hidden','true');mediaTrigger.setAttribute('aria-label',isLive?'Thêm ảnh hoặc tệp':'Thêm ảnh');mediaTrigger.insertAdjacentElement('afterend',photoInput);
-let pickerOwner=null,pickerTrace=()=>{},pickerSession=null,pickerEpoch=null;
+let pickerOwner=null,pickerTrace=()=>{},pickerSession=null;
 function finishPickerHandoff(){const owner=pickerOwner;pickerOwner=null;delete draftForm.dataset.nativePicker;return owner}
 function beginPickerHandoff(owner){pickerOwner=owner;draftForm.dataset.nativePicker='true'}
 // Attachment owns one native request only. The v13.27 Input focus/blur owner is independent.
@@ -4130,7 +4127,7 @@ mediaTrigger.addEventListener('mousedown',preserveAttachmentFocus);
 mediaTrigger.addEventListener('click',()=>{
  if(app.dataset.screen!=='chat'||DraftMedia.busy()||(isLive&&!livePickerContext()))return;
  if(pickerOwner!==null)finishPickerHandoff();
- beginPickerHandoff(active);pickerSession=isLive?livePickerContext():null;pickerEpoch=navigationEpoch;
+ beginPickerHandoff(active);pickerSession=isLive?livePickerContext():null;
  try{
   pickerTrace('before-native-request');
   photoInput.click();
@@ -4138,43 +4135,21 @@ mediaTrigger.addEventListener('click',()=>{
  }catch(error){finishPickerHandoff();pickerTrace('native-request-error');console.warn('Native attachment picker unavailable',error?.name||'Error')}
 });
 photoInput.addEventListener('click',e=>e.stopPropagation());
-photoInput.addEventListener('cancel',()=>{finishPickerHandoff();pickerSession=null;pickerEpoch=null});
- function draftMediaContext(){return {owner:active,session:isLive?livePickerContext():null,epoch:navigationEpoch}}
- function validDraftMedia(ctx){return !!ctx.owner&&ctx.owner===active&&ctx.epoch===navigationEpoch&&!navigationPending&&!app.hidden&&app.dataset.screen==='chat'&&!draftForm.inert&&(!isLive||livePickerValid(ctx.session))}
- async function acceptDraftFiles(files,ctx){
-  if(!files.length||!validDraftMedia(ctx))return;
-  const result=await DraftMedia.ingest(ctx.owner,files,{allowFiles:isLive,valid:()=>validDraftMedia(ctx),onState:pending=>{
-   if(pending&&isLive)liveAttachmentStarted(ctx.owner);
-   if(validDraftMedia(ctx)){renderDraftMedia();resizeDraft()}
-   if(!pending&&isLive)liveAttachmentFinished(ctx.owner,ctx.session)
-  }});
-  if(validDraftMedia(ctx)&&result.status==='done'&&(result.rejected||result.overflow)){
-   Popup.open({type:'form',title:'Một số tệp chưa được thêm',description:[result.rejected?result.rejected+' tệp không hợp lệ hoặc không được hỗ trợ.':'',result.overflow?'Tối đa '+DraftMedia.limit+' tệp mỗi bản nháp; '+result.overflow+' tệp chưa được thêm.':'','Mỗi tệp tối đa 15 MB.'].filter(Boolean).join(' ')})
-  }
- }
- photoInput.addEventListener('change',async()=>{
-  const files=Array.from(photoInput.files),picked=finishPickerHandoff(),session=pickerSession,epoch=pickerEpoch;pickerSession=null;pickerEpoch=null;
-  try{
-   if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;
-   await acceptDraftFiles(files,{owner:picked??active,session,epoch:epoch??navigationEpoch});
-  }finally{
-   // Do not invalidate native file bytes during ingestion or clear a newer selection.
-   if(photoInput.files.length===files.length&&files.every((file,i)=>photoInput.files[i]===file))photoInput.value='';
-  }
- });
- const fileTransfer=t=>!!t&&(Array.from(t.types||[]).includes('Files')||!!t.files?.length);
- draftForm.addEventListener('dragover',e=>{if(!fileTransfer(e.dataTransfer))return;e.preventDefault();e.dataTransfer.dropEffect=validDraftMedia(draftMediaContext())&&!DraftMedia.busy()?'copy':'none'});
- draftForm.addEventListener('drop',e=>{if(!fileTransfer(e.dataTransfer))return;e.preventDefault();void acceptDraftFiles(Array.from(e.dataTransfer.files||[]),draftMediaContext())});
- draft.addEventListener('paste',e=>{
-  if(Input.isComposing(draft,e))return;const data=e.clipboardData;if(!data)return;
-  const files=Array.from(data.files||[]),candidates=files.length?files:Array.from(data.items||[]).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter(Boolean);
-  const images=candidates.filter(x=>MediaController.isImageMime(x.type));if(!images.length)return;
-  const ctx=draftMediaContext();if(!validDraftMedia(ctx))return;
-  if(!data.getData('text/plain'))e.preventDefault();
-  void acceptDraftFiles(images,ctx);
- });
+photoInput.addEventListener('cancel',()=>{finishPickerHandoff();pickerSession=null});
+photoInput.addEventListener('change',async()=>{
+ const files=Array.from(photoInput.files),picked=finishPickerHandoff(),owner=picked??active,session=pickerSession;pickerSession=null;photoInput.value='';if(!files.length||(isLive&&(picked===null||!session||!livePickerValid(session))))return;
+ const supported=files.filter(file=>MediaController.draftKind(file,isLive));
+ if(supported.length!==files.length&&owner===active)Popup.open({type:'form',title:'Tệp chưa được hỗ trợ',description:isLive?'Nhận ảnh, ghi âm và tài liệu hỗ trợ tối đa 15 MB mỗi tệp; video chưa được hỗ trợ gửi.':'Hiện vùng gõ chỉ nhận ảnh tối đa 15 MB mỗi ảnh; tệp khác chưa được thêm.'});
+ if(!supported.length||!DraftMedia.begin(owner))return;if(isLive)liveAttachmentStarted(owner);
+ if(owner===active){renderDraftMedia();resizeDraft()}
+ try{for(const file of supported){if(DraftMedia.list(owner).length>=DraftMedia.limit||(isLive&&!livePickerValid(session)))break;const kind=MediaController.draftKind(file,isLive);if(!kind)continue;
+ if(kind!=='image'){DraftMedia.add(owner,{kind,blob:file,alt:file.name,mime:MediaController.normalizeMime(file.type)});continue}
+ const blob=MediaController.imageBlob(file);if(!blob)continue;const src=URL.createObjectURL(blob),img=new Image();img.src=src;try{await img.decode();if((isLive&&!livePickerValid(session))||!img.naturalWidth||!img.naturalHeight||!DraftMedia.add(owner,{kind:'image',blob,src,width:img.naturalWidth,height:img.naturalHeight,alt:file.name,mime:MediaController.normalizeMime(blob.type)}))URL.revokeObjectURL(src)}catch{URL.revokeObjectURL(src)}
+ } }finally{DraftMedia.end(owner);if(owner===active&&(!isLive||livePickerValid(session))){renderDraftMedia();resizeDraft();if(isLive)liveAttachmentFinished(owner)}}
+});
 
- applyViewport();
+
+applyViewport();
 const BusinessProjectionAPI=(()=>{
  function amount(value){if(typeof value==='number'&&!Number.isSafeInteger(value))throw TypeError('Use canonical decimal string for fractional or unsafe amount');return DecimalAPI.canonical(typeof value==='number'?String(value):value)}
  const display=value=>value===null||value===undefined?'Thiếu thông tin':FormatAPI.decimal(amount(value));
