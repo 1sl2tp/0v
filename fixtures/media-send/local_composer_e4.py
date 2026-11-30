@@ -39,7 +39,7 @@ def run(host):
             actor=canonical_uuid(identity["id"]); session=canonical_uuid(claims["session_id"])
             if actor!=claims["sub"] or actor not in (a,b): raise PermissionError("identity")
             rev=sql("select revision from public.ci_media_member where actor="+q(actor)+" and allowed")
-            active=sql("select count(*) from auth.sessions where id="+q(session)+" and user_id="+q(actor)+" and aal::text='aal2'")=="1"
+            active=sql("select count(*) from auth.sessions where id="+q(session)+" and user_id="+q(actor)+" and aal::text='aal2' and (not_after is null or not_after>clock_timestamp())")=="1"
             return actor,dict(account=actor,auth_user=actor,session=session,destination_room=room,role="admin",aal=claims["aal"],identity_verified=True,session_active=active,account_active=bool(rev),destination_member=bool(rev),destination_contact_active=bool(rev),anonymous=identity.get("is_anonymous",False),expires_ms=int(claims["exp"])*1000,authorization_revision=rev)
         def manifest(self,batch):
             return [dict(path=x["storage_key"],sha=x["content_hash"],size=x["size_bytes"],mime=x["mime_type"],width=x["width_px"],height=x["height_px"]) for x in expected_assets(batch)]
@@ -147,6 +147,14 @@ def run(host):
             elif action=="done":
                 assert case and case==(engine,data["n"]) and ack is not None
                 t=next(t for t in owner.tickets.values() if t.batch.client_id==ack["client_id"])
+                if case[1]==1:
+                    # Expire only the synthetic session inside a rolled-back transaction.
+                    # A committed receipt must not bypass the canonical writer's session gate.
+                    batch=t.batch
+                    call="perform ci_media_private.commit_bridge("+",".join(map(q,(batch.account,batch.session,batch.client_id[3:],batch.body,json.dumps(owner.manifest(batch)),t.authorization_revision)))+");"
+                    sql("begin; update auth.sessions set not_after=clock_timestamp()-interval '1 second' where id="+q(batch.session)+" and user_id="+q(batch.account)+"; do $expiry$ begin "+call+" raise exception 'expired_session_replay_accepted'; exception when raise_exception then if SQLERRM<>'session_denied' then raise; end if; end $expiry$; rollback;")
+                    assert counts()==(initial[0]+1,initial[1]+case[1],initial[2]+1)
+                    print("LOCAL E4 EXPIRED SESSION REPLAY DENIED "+engine,flush=True)
                 sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(a))
                 try:bridge.finish(t,a2)
                 except PermissionError:pass

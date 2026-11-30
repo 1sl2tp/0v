@@ -132,7 +132,7 @@ begin
  perform pg_advisory_xact_lock(hashtextextended(p_client::text,0));
  perform 1 from public.ci_media_member where actor=p_actor and allowed for share;
  if not found then raise exception 'membership_denied'; end if;
- perform 1 from auth.sessions where id=p_session and user_id=p_actor and aal::text='aal2' for share;
+ perform 1 from auth.sessions where id=p_session and user_id=p_actor and aal::text='aal2' and (not_after is null or not_after>clock_timestamp()) for share;
  if not found then raise exception 'session_denied'; end if;
  select * into strict t from ci_media_private.batch where client_id=p_client for update;
  if (t.actor,t.session_id,t.body,t.manifest) is distinct from (p_actor,p_session,p_body,p_manifest) then raise exception 'manifest_conflict'; end if;
