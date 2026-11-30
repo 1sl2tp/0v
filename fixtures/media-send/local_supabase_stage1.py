@@ -126,7 +126,7 @@ create table ci_media_private.batch(
 alter table public.ci_media_ticket add column batch_id uuid references ci_media_private.batch(client_id),
  add column object_version text, add column position int;
 create function ci_media_private.commit_batch(p_actor uuid,p_session uuid,p_client uuid,p_body text,p_manifest jsonb)
-returns jsonb language plpgsql set search_path='' as $
+returns jsonb language plpgsql set search_path='' as $ci_batch$
 declare t ci_media_private.batch; item jsonb; ticket public.ci_media_ticket; mid uuid; result jsonb; pos int:=0;
 begin
  perform pg_advisory_xact_lock(hashtextextended(p_client::text,0));
@@ -152,7 +152,7 @@ begin
  result:=jsonb_build_object('message_id',mid,'client_id',p_client,'body',p_body,'assets',p_manifest);
  insert into public.ci_media_event values(mid,result);
  return result;
-end $;
+end $ci_batch$;
 revoke all on function ci_media_private.commit_batch(uuid,uuid,uuid,text,jsonb) from public,anon,authenticated;
 """)
 def session_id(token):
