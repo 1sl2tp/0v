@@ -51,7 +51,7 @@ def run(host):
                 return old
             manifest=self.manifest(batch); client=k[3:]
             rows="".join("insert into public.ci_media_ticket(path,actor,sha,size,mime,batch_id,position,expires) values("+",".join(map(q,(x["path"],batch.account,x["sha"],x["size"],x["mime"],client,i)))+",to_timestamp("+str(ticket.expires_ms/1000)+")); " for i,x in enumerate(manifest))
-            sql("begin; select 1 from public.ci_media_member where actor="+q(batch.account)+" and allowed and revision="+q(ticket.authorization_revision)+" for share; insert into ci_media_private.batch(client_id,actor,session_id,body,manifest,expires,auth_revision) values("+",".join(map(q,(client,batch.account,batch.session,batch.body,json.dumps(manifest))) )+",to_timestamp("+str(ticket.expires_ms/1000)+"),"+q(ticket.authorization_revision)+"); "+rows+"commit;")
+            sql("begin; do $reserve$ begin perform 1 from public.ci_media_member where actor="+q(batch.account)+" and allowed and revision="+q(ticket.authorization_revision)+" for share; if not found then raise exception 'authorization_revision_denied'; end if; perform 1 from auth.sessions where id="+q(batch.session)+" and user_id="+q(batch.account)+" and aal::text='aal2' and (not_after is null or not_after>clock_timestamp()) for share; if not found then raise exception 'session_denied'; end if; end $reserve$; insert into ci_media_private.batch(client_id,actor,session_id,body,manifest,expires,auth_revision) values("+",".join(map(q,(client,batch.account,batch.session,batch.body,json.dumps(manifest))) )+",to_timestamp("+str(ticket.expires_ms/1000)+"),"+q(ticket.authorization_revision)+"); "+rows+"commit;")
             self.paths.update(x["path"] for x in manifest); self.tickets[k]=ticket
             return ticket
         def ack(self,batch,mid):
@@ -123,6 +123,19 @@ def run(host):
                     if action=="prepare":
                         assert x["body"]=="E4 "+engine+" "+str(case[1]) and len(x["images"])==case[1]
                         batch=Batch(actor,ROOM,evidence["session"],x["client_id"],x["body"],tuple(Image(i["id"],i["sha256"],i["size"],i["mime"],i["width"],i["height"],"pending") for i in x["images"]))
+                        if case[1]==1:
+                            # Simulate revision changing after resolve but before reserve.
+                            # The transaction must refuse to create even a pending ticket.
+                            stale=Ticket(batch,actor,str(int(evidence["authorization_revision"])+1),clock()+900000)
+                            before_reserve=sql("select count(*) from ci_media_private.batch")
+                            before_tickets=sql("select count(*) from public.ci_media_ticket")
+                            try:owner.reserve(stale,expected_assets(batch))
+                            except subprocess.CalledProcessError:pass
+                            else:raise AssertionError("stale revision reserve accepted")
+                            assert sql("select count(*) from ci_media_private.batch")==before_reserve
+                            assert sql("select count(*) from public.ci_media_ticket")==before_tickets
+                            assert batch.client_id not in owner.tickets
+                            print("LOCAL E4 STALE REVISION RESERVE DENIED "+engine,flush=True)
                         t=bridge.prepare(batch,token);owner.credentials[batch.client_id]=token
                         assert counts()==initial
                         send(dict(ok=True,paths=[v["storage_key"] for v in expected_assets(batch)]))
