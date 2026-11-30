@@ -1062,7 +1062,7 @@ html[data-floating] #app>[data-ui-slot~="conversation"] [data-ui-slot~="message"
  #app>[data-ui-slot~="conversation"] [data-live-fixed-image=true] [data-image-state=idle] [data-fixed-image-status]{font-size:0}
  /* MOBILE-MEDIA-VIEW-01: cache/decode progress is quiet; network and retry remain explicit. */
  #app[data-live-chat=true] [data-live-fixed-image=true] [data-image-state=loading]:not([data-image-phase=network]) [data-fixed-image-status]{font-size:0}
- [data-media-viewer-stage][data-mobile-live-viewer=true]{--media-view-cap-w:min(max(1px,calc(var(--popup-width,100vw) - 56px)),608px);--media-view-cap-h:min(64dvh,max(1px,calc(var(--popup-height,100dvh) - 296px)));width:min(var(--media-view-cap-w),calc(var(--media-view-cap-h) * var(--media-view-ratio,1)),var(--media-view-source-width,640px));height:min(var(--media-view-cap-h),calc(var(--media-view-cap-w) / var(--media-view-ratio,1)),var(--media-view-source-height,640px));min-height:0;margin-inline:auto;background:transparent}
+ [data-media-viewer-stage][data-mobile-live-viewer=true]{--media-view-cap-w:min(max(1px,calc(var(--popup-width,100vw) - 56px)),608px);--media-view-cap-h:min(64dvh,max(1px,calc(var(--popup-height,100dvh) - 296px)));width:min(100%,var(--media-view-cap-w),calc(var(--media-view-cap-h) * var(--media-view-ratio,1)),var(--media-view-source-width,640px));height:auto;aspect-ratio:var(--media-view-ratio,1);min-height:0;margin-inline:auto;background:transparent}
 }
 /* MOBILE-POPUP-01: the Popup parent owns mobile width and spacing; native dialog owns focus. */
 @media(max-width:767px){
