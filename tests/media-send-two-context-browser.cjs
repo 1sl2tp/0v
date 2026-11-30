@@ -32,11 +32,18 @@ const sdk='('+function(admin,peer,room,ids){
  const selector='[data-live-message-id="'+batchId+'"]';
  const ready=(p,n)=>p.waitForFunction(({selector,n})=>{const root=document.querySelector(selector);return root&&root.querySelectorAll('[data-image-state=ready] img').length===n&&[...root.querySelectorAll('[data-image-state=ready] img')].every(i=>i.complete&&i.naturalWidth>0)}, {selector,n},{timeout:30000});
  const stats=p=>p.evaluate(()=>({downloads:fixture.downloads,bytes:fixture.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+ // Read-only, bounded diagnostics; never print payload, credentials, paths, keys or image bytes.
+ const diagnose=p=>p.evaluate(async({account,batchId})=>{
+  const m=document.querySelector('#messages'),a=document.querySelector('#app'),f=window.fixture,stats=window.crmCacheStats?.();
+  const inv=await Promise.race([new Promise(resolve=>{const req=indexedDB.open('0v-image-cache-v1',1);req.onupgradeneeded=()=>{req.transaction.abort();resolve({missing:true})};req.onerror=()=>resolve({error:req.error?.name});req.onsuccess=()=>{const db=req.result;try{const q=db.transaction('images').objectStore('images').getAll();q.onsuccess=()=>{const records=q.result;db.close();resolve({count:records.length,images:records.filter(x=>x.rev!=='package-v1').length,package:records.filter(x=>x.rev==='package-v1').map(x=>({size:x.size,expired:x.expires<=Date.now()}))})};q.onerror=()=>{db.close();resolve({error:q.error?.name})}}catch(e){db.close();resolve({error:e.name})}}}),new Promise(resolve=>setTimeout(()=>resolve({timeout:true}),1500))]);
+  let view=null;try{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');view=v?{screen:v.screen,contactPresent:!!v.contact,pinned:v.bottom}:null}catch{}
+  return {screen:a?.dataset.screen,hidden:document.hidden,focus:document.hasFocus(),composerInert:document.querySelector('#composer')?.inert,bootVisible:!!document.querySelector('#liveBoot')&&!document.querySelector('#liveBoot').hidden,bootError:!!document.querySelector('[data-boot-error]'),view,contactCount:document.querySelectorAll('#contacts .contact').length,rows:m?.querySelectorAll('[data-live-message-id]').length,batch:!!m?.querySelector('[data-live-message-id="'+batchId+'"]'),tiles:[...m?.querySelectorAll('[data-image-state]')||[]].map(x=>({state:x.dataset.imageState,phase:x.dataset.imagePhase,complete:x.querySelector('img')?.complete,width:x.querySelector('img')?.naturalWidth})),fixture:f?{downloads:f.downloads,bytes:f.bytes,batches:f.batches,callbacks:f.callbacks.length,revoked:f.revoked}:null,cache:stats?{rpc:stats.rpc,durableHits:stats.durableHits,durableMisses:stats.durableMisses,durableWrites:stats.durableWrites,packageWrites:stats.packageWrites,packageRestores:stats.packageRestores,packageErrors:stats.packageErrors,localMisses:stats.localMisses,phases:stats.activeImagePhases}:null,inventory:inv};
+ },{account:admin,batchId});
  (async()=>{for(const engine of [chromium,webkit]){const browser=await engine.launch();try{
   const devices=[];let committed=false;const revoked=[false,false];
   for(let i=0;i<2;i++){
    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-   const p=await context.newPage();devices.push(p);
+   const p=await context.newPage();devices.push(p);p.on('pageerror',e=>console.error('TWO-CONTEXT pageerror',engine.name(),i,e.name));
    await p.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
    await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:'window.__fixtureInitial='+JSON.stringify({...(committed?batch:{}),revoked:revoked[i]})+';'+sdk}));
    await p.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -57,7 +64,7 @@ const sdk='('+function(admin,peer,room,ids){
    assert.equal(await p.locator(selector).count(),1);assert.equal(repeated.downloads,after.downloads);assert.equal(repeated.bytes,after.bytes);
    await p.waitForFunction(()=>crmCacheStats().durableWrites>=4,{},{timeout:30000});
    await p.waitForFunction(({account,contact})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===contact},{account:admin,contact:peer},{timeout:15000});
-   const t=Date.now();await p.reload();await ready(p,2);const f5=await stats(p);
+   const device=devices.indexOf(p);console.log('TWO-CONTEXT before-F5',engine.name(),device,JSON.stringify(await diagnose(p)));const t=Date.now();await p.reload();await ready(p,2).catch(async e=>{console.error('TWO-CONTEXT F5 diagnostic',engine.name(),device,JSON.stringify(await diagnose(p)));throw e});const f5=await stats(p);console.log('TWO-CONTEXT F5 passed',engine.name(),device,JSON.stringify(f5));
    assert.equal(f5.downloads,0);assert.equal(f5.bytes,0);assert(f5.durable>=2);assert.equal(await p.locator(selector).count(),1);
    proof.push({eventToReadyMs:readyMs,f5Ms:Date.now()-t,newDownloads:after.downloads-before.downloads,replayDownloads:repeated.downloads-after.downloads,f5Downloads:f5.downloads,f5Bytes:f5.bytes,durableHits:f5.durable});
   }
