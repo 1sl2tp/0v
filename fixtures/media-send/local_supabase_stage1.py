@@ -455,9 +455,8 @@ begin
  return me;
 end;$fixture$;
 revoke all on function ci_media_private.require_active_account(uuid) from public,anon,authenticated;
--- Local Storage may lack newer production archive columns; emulate only here.
-alter table storage.objects add column if not exists archived_at timestamptz;
-alter table storage.objects add column if not exists is_delete_marker boolean not null default false;
+-- Local Storage may lack newer production archive columns. Read optional
+-- metadata fields via to_jsonb(o) only in this fixture; never alter managed Storage.
 insert into storage.buckets(id,name,public) values('ci-media-e5','ci-media-e5',false);
 create policy ci_e5_upload on storage.objects for insert to authenticated
 with check(bucket_id='ci-media-e5' and exists(
@@ -580,8 +579,8 @@ begin
     where o.bucket_id='ci-media-e5'
       and o.name=v_storage_key
       and o.owner_id=(select auth.uid())::text
-      and o.archived_at is null
-      and not o.is_delete_marker
+      and (to_jsonb(o)->>'archived_at') is null
+      and not coalesce((to_jsonb(o)->>'is_delete_marker')::boolean,false)
     limit 1;
 
     if v_object_mime is null then raise exception 'media_object_missing'; end if;
@@ -921,7 +920,7 @@ BEGIN
   PERFORM 1 FROM storage.objects o
   WHERE o.id=(p->>'object_id')::uuid AND o.bucket_id='ci-media-e5'
   AND o.name=a->>'storage_key' AND o.owner_id=auth.uid()::text
-  AND o.version=p->>'object_version' AND o.archived_at IS NULL AND NOT o.is_delete_marker
+  AND o.version=p->>'object_version' AND (to_jsonb(o)->>'archived_at') is null AND not coalesce((to_jsonb(o)->>'is_delete_marker')::boolean,false)
   AND split_part(lower(coalesce(o.metadata->>'mimetype','')),';',1)=a->>'mime_type'
   AND coalesce((o.metadata->>'size')::bigint,(o.metadata->>'contentLength')::bigint,0)=(a->>'size_bytes')::bigint
   FOR SHARE;
