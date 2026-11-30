@@ -67,3 +67,7 @@ Reuse six exact Python blobs (bridge, owner contract, authorization and tests) f
 
 ### Stage K — disposable database + local file integration
 Exact b58545e MEDIA-SEND 47/47 Python tests and private SQL/RLS/race/trigger checks passed. Reuse unchanged #298 batch_transaction_fixture.sql in separate CI-only forward_fixture_ci; add Python bridge adapter exercising actual JPEG/PNG bytes on temp disk, verified inventory, PostgreSQL locked batch transaction, independent canonical read, concurrent same key 1–8 images, one event, tamper/partial read/revoke. No changes to existing SQL, bank fixture or runtime. This is local staging simulation only: no deployed Supabase Storage/Auth/Realtime, browser cache, production credentials or writes. Official server integration remains gated; no production release solely on CI.
+
+
+### Stage L — two browser context synthetic Realtime/read/cache acceptance
+Add a standalone Chromium/WebKit two-context test derived from existing actual HTML/SDK fixture. Independent cache contexts, synthetic canonical batch (two images/text), repeated message wake, canonical room reads, downloads and F5, room revoke on one context. No production network (intercept HTTP), no actual Supabase Realtime or external resources. Existing assertions unchanged; timeout budget increased for extra two-engine case only. No runtime/KB4/SQL/ledger change. Actual official owner staging still required.
