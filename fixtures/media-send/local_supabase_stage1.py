@@ -312,3 +312,108 @@ finally:
 # E4 starts only after the unchanged E1–E3 proof.
 from local_composer_e4 import run as run_composer_e4
 run_composer_e4(globals())
+
+# E5 authority proof only: source pinned to CHAT candidate f8a5699, schema names
+# remapped to disposable fixture tables. No canonical writer or gateway exposed.
+# Auth sessions are real local Supabase sessions; account UUID != Auth user UUID.
+sql("""
+create table ci_media_private.e5_accounts(id uuid primary key, auth_user_id uuid unique not null, role text not null, deleted_at timestamptz, locked_at timestamptz);
+create table ci_media_private.e5_conversations(id uuid primary key, member_a uuid not null, member_b uuid not null);
+create function ci_media_private.resolve_0v_media_admin(p_conversation_id uuid)
+returns table(account_id uuid, auth_session_id uuid, contact_id uuid)
+language plpgsql
+security invoker
+set search_path = ''
+as $media_admin$
+declare
+  claims jsonb := auth.jwt();
+  user_id_verified uuid := auth.uid();
+  sid uuid;
+  me uuid;
+  peer_id uuid;
+  expiry numeric;
+begin
+  if user_id_verified is null
+     or (claims->>'role') is distinct from 'authenticated'
+     or (claims->>'aal') is distinct from 'aal2'
+     or (claims->>'is_anonymous') is distinct from 'false'
+     or p_conversation_id is null
+     or coalesce(claims->>'exp','') !~ '^[0-9]{1,12}$'
+  then raise exception 'media_admin_authentication_required' using errcode='42501'; end if;
+  expiry := (claims->>'exp')::numeric;
+  if expiry <= extract(epoch from clock_timestamp()) then
+    raise exception 'media_admin_session_denied' using errcode='42501';
+  end if;
+  begin
+    sid := nullif(claims->>'session_id','')::uuid;
+  exception when invalid_text_representation then
+    raise exception 'media_admin_session_denied' using errcode='42501';
+  end;
+  if sid is null then raise exception 'media_admin_session_denied' using errcode='42501'; end if;
+
+  select a.id into strict me
+  from ci_media_private.e5_accounts a
+  join auth.sessions s on s.id=sid and s.user_id=a.auth_user_id
+  where a.auth_user_id=user_id_verified and a.role='admin'
+    and a.deleted_at is null and a.locked_at is null
+    and s.aal::text='aal2'
+    and (s.not_after is null or s.not_after>clock_timestamp())
+  for share of a,s;
+
+  select p.id into strict peer_id
+  from ci_media_private.e5_conversations c
+  join ci_media_private.e5_accounts p on p.id=case when c.member_a=me then c.member_b else c.member_a end
+  where c.id=p_conversation_id and me in(c.member_a,c.member_b)
+    and p.id<>me and p.role='user' and p.deleted_at is null and p.locked_at is null
+  for share of c,p;
+
+  if expiry <= extract(epoch from clock_timestamp()) then
+    raise exception 'media_admin_session_denied' using errcode='42501';
+  end if;
+  return query select me,sid,peer_id;
+exception when no_data_found or too_many_rows then
+  raise exception 'media_admin_scope_denied' using errcode='42501';
+end;
+$media_admin$;
+
+revoke all on function ci_media_private.resolve_0v_media_admin(uuid)
+from public, anon, authenticated;
+
+
+""")
+e5_admin,e5_contact,e5_room,e5_other=(str(uuid.uuid4()) for _ in range(4))
+sql("insert into ci_media_private.e5_accounts(id,auth_user_id,role) values("+"("+",".join(map(q,(e5_admin,a,"admin")))+"),("+",".join(map(q,(e5_contact,b,"user")))+"); insert into ci_media_private.e5_conversations values("+",".join(map(q,(e5_room,e5_admin,e5_contact)))+")")
+assert e5_admin!=a and e5_contact!=b
+def e5_claims(token, actor):
+    assert js("/auth/v1/user",token)["id"]==actor
+    part=token.split(".")[1]
+    claims=json.loads(base64.urlsafe_b64decode(part+"="*(-len(part)%4)))
+    assert claims["sub"]==actor
+    return claims
+e5_verified=e5_claims(a2,a)
+e5_aal1=e5_claims(a1,a)
+e5_peer=e5_claims(b2,b)
+def e5_context(claims):
+    # Trusted SQL-only harness; this is not an HTTP endpoint or JWT verifier.
+    return "do $claims$ begin perform set_config('request.jwt.claims',"+q(json.dumps(claims))+",true); end $claims$; "
+def e5_resolve(room):
+    return "select account_id::text||':'||auth_session_id::text||':'||contact_id::text from ci_media_private.resolve_0v_media_admin("+q(room)+")"
+def e5_denied(label,claims,room=e5_room,change=""):
+    call="perform * from ci_media_private.resolve_0v_media_admin("+q(room)+");"
+    sql("begin; "+e5_context(claims)+change+" do $deny$ begin "+call+" raise exception 'unexpected_authority'; exception when insufficient_privilege then null; end $deny$; rollback;")
+    print("LOCAL E5 AUTHORITY DENIED "+label,flush=True)
+assert sql("begin; "+e5_context(e5_verified)+e5_resolve(e5_room)+"; rollback;")==":".join((e5_admin,e5_verified["session_id"],e5_contact))
+assert sql("select has_function_privilege('authenticated','ci_media_private.resolve_0v_media_admin(uuid)','execute') or has_function_privilege('anon','ci_media_private.resolve_0v_media_admin(uuid)','execute')")=="f"
+e5_denied("aal1",e5_aal1)
+e5_denied("non-admin",e5_peer)
+e5_denied("wrong-room",e5_verified,e5_other)
+e5_denied("anonymous",{**e5_verified,"is_anonymous":True})
+e5_denied("expired-jwt",{**e5_verified,"exp":1})
+e5_denied("wrong-auth-session",{**e5_verified,"session_id":e5_peer["session_id"]})
+e5_denied("expired-session",e5_verified,change="update auth.sessions set not_after=clock_timestamp()-interval '1 second' where id="+q(e5_verified["session_id"])+";")
+e5_denied("locked-admin",e5_verified,change="update ci_media_private.e5_accounts set locked_at=clock_timestamp() where id="+q(e5_admin)+";")
+e5_denied("locked-contact",e5_verified,change="update ci_media_private.e5_accounts set locked_at=clock_timestamp() where id="+q(e5_contact)+";")
+e5_denied("deleted-contact",e5_verified,change="update ci_media_private.e5_accounts set deleted_at=clock_timestamp() where id="+q(e5_contact)+";")
+assert sql("begin; "+e5_context(e5_verified)+e5_resolve(e5_room)+"; rollback;")==":".join((e5_admin,e5_verified["session_id"],e5_contact))
+assert sql("select count(*) from storage.objects where bucket_id='ci-media'")=="0"
+print("LOCAL E5 AUTHORITY PASS separate account/Auth IDs; 10 denial cases; no public execute; no writer",flush=True)
