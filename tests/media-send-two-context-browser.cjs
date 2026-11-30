@@ -61,9 +61,10 @@ const sdk='('+function(admin,peer,room,ids){
    assert.equal(f5.downloads,0);assert.equal(f5.bytes,0);assert(f5.durable>=2);assert.equal(await p.locator(selector).count(),1);
    proof.push({eventToReadyMs:readyMs,f5Ms:Date.now()-t,newDownloads:after.downloads-before.downloads,replayDownloads:repeated.downloads-after.downloads,f5Downloads:f5.downloads,f5Bytes:f5.bytes,durableHits:f5.durable});
   }
+  console.log('MEDIA-SEND TWO-CONTEXT pre-revoke '+engine.name(),JSON.stringify(proof));
   const b=devices[1];revoked[1]=true;await b.bringToFront();
   await b.evaluate(x=>fixtureApply({...x,revoked:true}),batch);
-  await b.waitForFunction(peer=>!document.querySelector('#contacts [data-id="'+peer+'"]')&&!document.querySelector('#messages [data-live-message-id]'),peer,{timeout:30000});
+  await b.waitForFunction(peer=>!document.querySelector('#contacts [data-id="'+peer+'"]')&&!document.querySelector('#messages [data-live-message-id]'),peer,{timeout:30000}).catch(async e=>{console.error('REVOKE diagnostic',JSON.stringify(await b.evaluate(()=>({screen:document.querySelector('#app').dataset.screen,revoked:fixture.revoked,callbacks:fixture.callbacks.length,contacts:document.querySelectorAll('#contacts .contact').length,messages:document.querySelectorAll('#messages [data-live-message-id]').length,rpc:crmCacheStats().rpc}))));throw e});
   await b.reload();
   await b.waitForFunction(peer=>document.querySelector('#app')?.dataset.screen==='contacts'&&!document.querySelector('#contacts [data-id="'+peer+'"]'),peer,{timeout:30000});
   assert.equal(await b.locator(selector).count(),0);assert.equal(await b.locator('#messages img').count(),0);assert.equal((await stats(b)).downloads,0);

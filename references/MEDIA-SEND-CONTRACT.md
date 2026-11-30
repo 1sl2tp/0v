@@ -71,3 +71,7 @@ Exact b58545e MEDIA-SEND 47/47 Python tests and private SQL/RLS/race/trigger che
 
 ### Stage L — two browser context synthetic Realtime/read/cache acceptance
 Add a standalone Chromium/WebKit two-context test derived from existing actual HTML/SDK fixture. Independent cache contexts, synthetic canonical batch (two images/text), repeated message wake, canonical room reads, downloads and F5, room revoke on one context. No production network (intercept HTTP), no actual Supabase Realtime or external resources. Existing assertions unchanged; timeout budget increased for extra two-engine case only. No runtime/KB4/SQL/ledger change. Actual official owner staging still required.
+
+
+### Stage L2 — revoke directory authority after denied thread
+Exact b65188e Snapshot job141759445358 failed at line66 after two Chromium contexts' batch/replay/F5 checks; permission denial in refreshLive bypassed loadDirectory because both shared one try. Isolate thread exception so authorized directory refresh still runs; prune removed room snapshots/confirmed/delta and removed-contact drafts; reject snapshots without current authorized room; clear selected projection and navigate contacts on confirmed removal. Add pre-revoke proof and diagnostic; keep existing test assertions. KB4 exact 4/4 vs 86f9150. Separate WebKit 320 GLASS-05 failure popup p95 34ms slow8/24 (limit6), scroll24ms slow0; no-shadow identical slow8, solid-no-shadow slow5. No threshold or protected surface change; recheck CI. No production changes, staging actual owner blocked.
