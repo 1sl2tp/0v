@@ -422,6 +422,9 @@ print("LOCAL E5 AUTHORITY PASS separate account/Auth IDs; 10 denial cases; no pu
 # a10b2b8 remapped to private test tables and disposable Storage bucket.
 # Synthetic legacy app-session binding and simplified schema, NOT production
 # trigger parity. No new public production RPC or second message writer.
+# E4 deliberately leaves both synthetic actors revoked. Reset ONLY the
+# old fixture's upload-read gate for E5's separate room and bucket.
+sql("update public.ci_media_member set allowed=true,revision=revision+1")
 sql("""
 alter table ci_media_private.e5_accounts add column version int not null default 1;
 create table ci_media_private.e5_messages(
