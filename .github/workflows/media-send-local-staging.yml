@@ -1,8 +1,8 @@
-name: MEDIA-SEND local stack staging E1
+name: MEDIA-SEND local stack staging E1-E3
 on:
   push:
     branches: ['staging/media-send-local-a43d2109']
-    paths: ['.github/workflows/media-send-local-staging.yml','fixtures/media-send/local_supabase_stage1.py']
+    paths: ['.github/workflows/media-send-local-staging.yml','fixtures/media-send/local_supabase_stage1.py','tests/media-send-local-browser.cjs']
 permissions:
   contents: read
 concurrency:
@@ -24,13 +24,20 @@ jobs:
           base=a43d2109ac671287efa839168eb6b8a91c57d240
           git merge-base --is-ancestor "$base" HEAD
           git diff --name-only "$base" HEAD | while read -r f; do
-            case "$f" in .github/workflows/media-send-local-staging.yml|fixtures/media-send/local_supabase_stage1.py) ;; *) echo "Unexpected changed path"; exit 1;; esac
+            case "$f" in .github/workflows/media-send-local-staging.yml|fixtures/media-send/local_supabase_stage1.py|tests/media-send-local-browser.cjs) ;; *) echo "Unexpected changed path"; exit 1;; esac
           done
           docker info >/dev/null
           command -v psql >/dev/null
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned browser test runner
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium webkit
       - uses: supabase/setup-cli@v3
         with:
           version: '2.122.0'
@@ -59,7 +66,7 @@ jobs:
           # No repository migrations, no link, no access token, no production secrets.
           supabase start > "$RUNNER_TEMP/media-local-start.log" 2>&1 || { echo "Local stack failed to start (no credentials logged)"; exit 1; }
           python -m pip install --only-binary=:all: -r "$GITHUB_WORKSPACE/fixtures/media-send/requirements.lock"
-      - name: Real AAL2, private Storage ticket, byte verification and revoke
+      - name: Real Auth Storage atomic batch Realtime and 0v browser cache
         env:
           MEDIA_LOCAL_CI: '1'
         run: |

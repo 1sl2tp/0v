@@ -63,7 +63,7 @@ assert sql("select current_database()")=="postgres"
 sql("""
 create table public.ci_media_member(actor uuid primary key, allowed boolean not null);
 create table public.ci_media_ticket(path text primary key, actor uuid not null, expires timestamptz not null default now()+interval '15 minutes', sha text not null, size int not null, mime text not null);
-create table public.ci_media_message(id uuid primary key default gen_random_uuid(), actor uuid not null, client_id uuid unique not null, body text not null);
+create table public.ci_media_message(id uuid primary key default gen_random_uuid(), actor uuid not null, client_id uuid unique not null, body text not null, created_at timestamptz not null default now());
 create table public.ci_media_asset(path text primary key references public.ci_media_ticket(path), message_id uuid not null references public.ci_media_message(id), position int not null, sha text not null, unique(message_id,position));
 create table public.ci_media_event(message_id uuid primary key references public.ci_media_message(id), ack jsonb not null);
 alter table public.ci_media_member enable row level security;
@@ -161,13 +161,13 @@ def session_id(token):
 sid=session_id(a2)
 def counts():
     return tuple(int(sql("select count(*) from public.ci_media_"+t)) for t in ("message","asset","event"))
-def prepare(n):
-    client=str(uuid.uuid4()); body="Fixture batch "+str(n); manifest=[]; blobs=[]
+def prepare(n, label=None):
+    client=str(uuid.uuid4()); body=label or "Fixture batch "+str(n); manifest=[]; blobs=[]
     for i in range(n):
         mime="image/png" if i%2==0 else "image/jpeg"
         buf=io.BytesIO(); Image.new("RGB",(16+i,24),(i*20,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
         data=buf.getvalue(); path=a+"/"+str(uuid.uuid4())
-        manifest.append(dict(path=path,sha=hashlib.sha256(data).hexdigest(),size=len(data),mime=mime))
+        manifest.append(dict(path=path,sha=hashlib.sha256(data).hexdigest(),size=len(data),mime=mime,width=16+i,height=24))
         blobs.append(data)
     sql("insert into ci_media_private.batch(client_id,actor,session_id,body,manifest) values("+",".join(map(q,(client,a,sid,body,json.dumps(manifest))))+")")
     for i,item in enumerate(manifest):
@@ -255,3 +255,55 @@ try:
 finally:
     p.terminate(); p.wait(timeout=10)
 
+
+# E3: the unchanged 0v runtime runs in Chromium/WebKit; only its SDK boundary
+# maps the fixture's local REST/Realtime/Storage interfaces to the existing RPC contract.
+from pathlib import Path
+root=Path(__file__).resolve().parents[2]
+sql("update public.ci_media_member set allowed=true")
+browser=subprocess.Popen(["node",str(root/"tests/media-send-local-browser.cjs")],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+def send(value):
+    browser.stdin.write(json.dumps(value)+"\n"); browser.stdin.flush()
+send(dict(key=KEY,tokens=[a2,b2],users=[a,b]))
+commands=queue.Queue()
+def read_commands():
+    for line in browser.stdout: commands.put(line.strip())
+    commands.put("EOF")
+threading.Thread(target=read_commands,daemon=True).start()
+browser_paths=[]; completed=set(); current=None
+try:
+    while True:
+        try: line=commands.get(timeout=120)
+        except queue.Empty: raise AssertionError("browser fixture timeout") from None
+        if line=="FINISH": break
+        if line=="EOF": raise AssertionError("browser exited before FINISH")
+        msg=json.loads(line); action=msg["action"]; engine=msg["engine"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert current is None and engine not in completed
+            sql("update public.ci_media_member set allowed=true")
+            batch=prepare(2,"Browser fixture "+engine)
+            before=counts(); attest(batch); ack=commit(batch)
+            assert counts()==(before[0]+1,before[1]+2,before[2]+1)
+            assert commit(batch)==ack
+            browser_paths.extend(m["path"] for m in batch[2])
+            current=engine
+            send(dict(message_id=ack["message_id"]))
+        elif action=="revoke":
+            assert current==engine
+            sql("update public.ci_media_member set allowed=false where actor="+q(b))
+            assert js("/rest/v1/ci_media_message",b2)==[]
+            send(dict(revoked=True))
+        elif action=="done":
+            assert current==engine and engine not in completed
+            completed.add(engine); current=None
+            print("LOCAL RUNTIME CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true")
+            send(dict(ok=True))
+        else: raise AssertionError("unexpected browser action")
+    assert completed=={"chromium","webkit"} and browser.wait(timeout=15)==0
+finally:
+    if browser.poll() is None: browser.terminate(); browser.wait(timeout=10)
+    if browser_paths: req("/storage/v1/object/ci-media",SERVICE,"DELETE",{"prefixes":browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media'")=="0"
+    print("LOCAL BROWSER STORAGE CLEANUP PASS",flush=True)
