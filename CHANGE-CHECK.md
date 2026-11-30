@@ -1280,3 +1280,7 @@ User reports message edge too close to composer. E0 source audit v13.299 dba988a
 
 ### MOBILE-THREAD-COMPOSER-GAP-01 — CI correction
 PR #340 exact head 8136b04: 4/5 workflows passed; API 46333497172 job 141568445145 failed solely checks.version=false in audit-design.cjs (RULES active index still v13.299 while HTML v13.300). All reported other boolean checks passed; browser and snapshot steps were skipped. Correct active index version, retain all existing tests, geometry tokens and KB4 code unchanged. Exact new-head CI, browser, Pages and E4 pending.
+
+
+## PAGES-ACCEPTED-MAIN-02 — first-parent release provenance (2026-11-30)
+PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46340271353 job 141590022533 failed at expected exactly one owner merged PR for manifest commit. GitHub path history for version.json returns 8136b04 (feature commit), while /commits/905d9ff/pulls identifies exactly owner PR #340. Correct git log to --first-parent so the main version transition is selected for both merge and squash. Retain all owner, exact head 5/5, public bytes, source freshness and rollback gates. No runtime/version/snapshot/KB4/backend/SQL/ledger changes. Existing main v13.300 not yet publicly verified. Recovery PR inspect, merge and HTTP proof pending. Rollback workflow only if regression; no runtime rollback implied.
