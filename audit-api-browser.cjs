@@ -32,6 +32,46 @@ function geometryGuideFixture(source){
  return 'window.__fixtureGeoAudit=()=>{const report={textContent:""};'+source.slice(b,be)+source.slice(a,end)+
  ';const observer=new MutationObserver(()=>{});observer.observe(app,{subtree:true,childList:true});try{audit();return {checks:window.crmGeometry.checks,issues:window.crmGeometry.issues,baselineDomWrites:observer.takeRecords().length}}catch(e){return {error:String(e),baselineDomWrites:observer.takeRecords().length}}finally{observer.disconnect()}};window.__fixtureGeometry=Geometry;\n';
 }
+
+// Actual screenshot pixel observations; no automatic compliance classification.
+async function designPixelEvidence(pg,targets){
+ if(!targets.length)return {status:'no unknown targets',samples:[]};
+ const selectors='.contact .identity b,.contact .identity small,.contact .time,.conversation .title-group b,.conversation .title-group small,.message .bubble,.message .meta,#draft,dialog[open] h3,dialog[open] p,.panel-head button,.filters button,#composer button,#jumpBottom,dialog[open] button';
+ const options={scale:'css',type:'png',caret:'hide',timeout:10000};
+ try{
+  const before=await pg.screenshot(options),hidden=await pg.screenshot({...options,style:selectors+'{-webkit-text-fill-color:transparent!important}'}),after=await pg.screenshot(options);
+  return await pg.evaluate(async ({before,hidden,after,targets})=>{
+   const decode=async data=>{const im=new Image();im.src='data:image/png;base64,'+data;await im.decode();const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;const cx=c.getContext('2d',{willReadFrequently:true});cx.drawImage(im,0,0);return cx.getImageData(0,0,c.width,c.height)};
+   const [a,b,c]=await Promise.all([before,hidden,after].map(decode));if(a.width!==b.width||a.height!==b.height||a.width!==c.width||a.height!==c.height)return {status:'dimension mismatch',samples:[]};
+   const lum=x=>x.slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0),ratio=(x,y)=>(Math.max(lum(x),lum(y))+.05)/(Math.min(lum(x),lum(y))+.05);
+   const samples=targets.map(t=>{const id={owner:t.owner,selector:t.selector,index:t.index};if(!t.pixelEligible||!t.boxes.length)return {...id,status:'unknown: unsupported foreground or no text range'};
+    let count=0,unstable=0,min=Infinity,max=0;const seen=new Set();for(const [l,top,r,bot] of t.boxes)for(let y=Math.max(0,Math.ceil(top));y<Math.min(a.height,Math.floor(bot));y++)for(let x=Math.max(0,Math.ceil(l));x<Math.min(a.width,Math.floor(r));x++){const i=(y*a.width+x)*4;if(seen.has(i))continue;seen.add(i);const delta=(p,q)=>Math.max(...[0,1,2].map(k=>Math.abs(p.data[i+k]-q.data[i+k])));if(delta(a,c)>2){unstable++;continue}if(delta(a,b)<12||b.data[i+3]!==255)continue;
+     const bg=Array.from(b.data.slice(i,i+3)),actual=Array.from(a.data.slice(i,i+3)),fg=t.foreground,vector=fg.slice(0,3).map((v,k)=>v-bg[k]),den=vector.reduce((s,v)=>s+v*v,0);if(den<1)continue;const coverage=vector.reduce((s,v,k)=>s+v*(actual[k]-bg[k]),0)/den;if(coverage<.15||coverage>1.05||vector.some((v,k)=>Math.abs(bg[k]+coverage*v-actual[k])>8))continue;
+     const value=ratio(fg,bg);min=Math.min(min,value);max=Math.max(max,value);count++;
+    }
+    return {...id,status:count&&unstable===0?'observed pixels; not PASS':'unknown: unstable or no qualifying glyph pixels',count,unstable,min:count?min:null,max:count?max:null,threshold:t.threshold,candidateBelow:count>0&&min<t.threshold};
+   });return {status:'fixture pixel observations only',dimensions:[a.width,a.height],samples};
+  },{before:before.toString('base64'),hidden:hidden.toString('base64'),after:after.toString('base64'),targets});
+ }catch(e){return {status:'unknown: screenshot/decode failed',reason:String(e).slice(0,200),samples:[]}}
+}
+
+
+async function designPixelCalibration(pg){
+ const browser=pg.context().browser();assert(browser,'calibration requires browser');
+ const context=await browser.newContext({viewport:{width:320,height:120},deviceScaleFactor:1});
+ try{
+  const page=await context.newPage();
+  await page.setContent('<style>body{margin:0;background:white} .identity b{display:inline-block;font: bold 24px Arial;padding:8px;text-shadow:none} #p1{background:white;color:black} #p2{background:#bbb;color:#777} #p3{background:linear-gradient(rgba(255,255,255,.5),rgba(255,255,255,.5)),black;color:black}</style><div class="contact"><div class="identity"><b id="p1">TEST</b><b id="p2">TEST</b><b id="p3">TEST</b></div></div>');
+  const targets=await page.evaluate(()=>['p1','p2','p3'].map((id,index)=>{const e=document.getElementById(id),r=document.createRange();r.selectNodeContents(e);const b=r.getBoundingClientRect(),fg=index===1?[119,119,119,1]:[0,0,0,1];return {owner:'calibration',selector:'#'+id,index,foreground:fg,threshold:4.5,boxes:[[b.left,b.top,b.right,b.bottom]],pixelEligible:true}}));
+  const proof=await designPixelEvidence(page,targets);
+  console.log('UI-DESIGN-SYSTEM-01 E1 pixel calibration',JSON.stringify(proof));
+  assert.equal(proof.samples.length,3);const [white,low,alpha]=proof.samples;
+  assert(white.count>0&&white.unstable===0&&Math.abs(white.min-21)<.01,JSON.stringify(white));
+  assert(low.count>0&&low.unstable===0&&low.min<4.5&&low.candidateBelow,JSON.stringify(low));
+  assert(alpha.count>0&&alpha.unstable===0&&alpha.min>5&&alpha.max<5.5,JSON.stringify(alpha));
+ }finally{await context.close()}
+}
+
 async function collectMobileGeometry(pg,engine,width,state){
  const result=await pg.evaluate(({state})=>{
   const G=window.__fixtureGeometry,app=document.querySelector('#app'),v=visualViewport,viewport={left:v.offsetLeft,top:v.offsetTop,right:v.offsetLeft+v.width,bottom:v.offsetTop+v.height},shown=e=>!!e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden',num=v=>Number.parseFloat(v)||0,checks=[],coverage=[],raw={},details=[],missing=[];
@@ -96,6 +136,29 @@ async function collectMobileGeometry(pg,engine,width,state){
     if(+s.opacity!==1||s.backgroundImage!=='none'||s.mixBlendMode!=='normal'||s.filter!=='none'||(s.backdropFilter||s.webkitBackdropFilter||'none')!=='none')return {reason:'complex paint; screenshot/manual review'};
     if(!b||b[3]!==0&&b[3]!==1)return {reason:'translucent/unsupported paint'};if(b[3]===1){background=b;break}}
    if(!background)return {reason:'no opaque backdrop'};return {ratio:ratio(foreground,background)}};
+
+  // #346 E1: preserve old classifications; supplementary observations only.
+  const over=(f,b)=>{const a=f[3]+b[3]*(1-f[3]);return a?[0,1,2].map(i=>(f[i]*f[3]+b[i]*b[3]*(1-f[3]))/a).concat(a):[0,0,0,0]};
+  const stopsOf=v=>{
+   if(!v.startsWith('linear-gradient(')||!v.endsWith(')'))return null;
+   const body=v.slice(16,-1),parts=[];let depth=0,start=0;
+   for(let i=0;i<body.length;i++){if(body[i]==='(')depth++;else if(body[i]===')')depth--;else if(body[i]===','&&!depth){parts.push(body.slice(start,i).trim());start=i+1}}parts.push(body.slice(start).trim());if(depth)return null;
+   if(/^(?:-?[\d.]+deg|to (?:left|right|top|bottom)(?: (?:left|right|top|bottom))?)$/.test(parts[0]))parts.shift();
+   const stops=parts.map(p=>{const m=/^(rgba?\([^()]+\))(?:\s+(-?[\d.]+)%)?$/.exec(p);if(!m)return null;const c=rgb(m[1]);return c&&c.every(Number.isFinite)&&c.slice(0,3).every(v=>v>=0&&v<=255)&&c[3]>=0&&c[3]<=1?{color:c,position:m[2]===undefined?null:+m[2]}:null});
+   return stops.length>=2&&stops.every(Boolean)?stops:null;
+  };
+  const stress=(fg,stops)=>[0,255].map(v=>({backdrop:v,min:Math.min(...stops.map(t=>ratio(fg,over(t.color,[v,v,v,1]))))}));
+  const controlStops=stopsOf('linear-gradient(160deg, rgba(255, 255, 255, 0.5) 0%, rgba(0, 0, 0, 0.5) 100%)');
+  const design={schema:1,targets:[],inventory:[],controls:{alpha:over([255,255,255,.5],[0,0,0,1])[0]===127.5,transparent:over([5,6,7,0],[10,20,30,1]).join(',')==='10,20,30,1',gradient:controlStops?.length===2,negative:controlStops&&stress([0,0,0,1],controlStops)[0].min===1,unsupported:stopsOf('linear-gradient(in oklab, red, blue)')===null&&stopsOf('linear-gradient(rgb(0,0,0), rgb(255,255,255)), url(x)')===null,contrast:ratio([0,0,0],[255,255,255])===21}};
+  const safeImage=v=>v==='none'||stopsOf(v)?v:'unsupported image/gradient (redacted)';
+  const layersOf=e=>{const out=[];for(let p=e;p&&out.length<20;p=p.parentElement){const st=getComputedStyle(p),pseudo=['::before','::after'].map(k=>{const t=getComputedStyle(p,k);return {kind:k,generated:t.content!=='none'&&t.content!=='normal',image:safeImage(t.backgroundImage),background:t.backgroundColor,backdrop:t.backdropFilter||t.webkitBackdropFilter||'none'}}).filter(t=>t.generated);out.push({image:safeImage(st.backgroundImage),background:st.backgroundColor,opacity:st.opacity,blend:st.mixBlendMode,backgroundBlend:st.backgroundBlendMode,filter:st.filter,backdrop:st.backdropFilter||st.webkitBackdropFilter||'none',pseudo})}return out};
+  const textBoxes=e=>{const out=[],w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while((n=w.nextNode())){if(!n.textContent.trim()||n.parentElement.closest('svg,[aria-hidden="true"]')||getComputedStyle(n.parentElement).color!==getComputedStyle(e).color)continue;const range=document.createRange();range.selectNodeContents(n);for(const r of range.getClientRects()){const box=[Math.max(0,r.left),Math.max(0,r.top),Math.min(innerWidth,r.right),Math.min(innerHeight,r.bottom)];if(box[2]>box[0]&&box[3]>box[1])out.push(box)}}return out};
+  const target=(e,s,owner,id,index,reason)=>{const fg=rgb(s.color),layers=layersOf(e),gradient=[];if(fg&&fg[3]===1)for(const [depth,l] of layers.entries())for(const [kind,im] of [['background',l.image],...l.pseudo.map(p=>[p.kind,p.image])]){const stops=stopsOf(im);if(stops)gradient.push({depth,kind,stops,stress:stress(fg,stops)})}
+   return {owner,selector:id,index,reason,foreground:fg,threshold:num(s.fontSize)>=24||num(s.fontSize)>=18.67&&num(s.fontWeight)>=700?3:4.5,boxes:textBoxes(e),layers,gradient,pixelEligible:!!fg&&fg[3]===1&&layers.every(l=>+l.opacity===1&&l.blend==='normal'&&l.filter==='none')&&s.textShadow==='none'&&s.webkitTextStrokeWidth==='0px'}};
+  const inventory=(e,s,r)=>{const values=['borderTopLeftRadius','borderTopRightRadius','borderBottomRightRadius','borderBottomLeftRadius'].map(k=>s[k]),px=(v,len)=>/^[\d.]+px$/.test(v)?parseFloat(v):/^[\d.]+%$/.test(v)?parseFloat(v)*len/100:null;
+   const corners=values.map(v=>{const p=v.split(/\s+/);return [px(p[0],r.width),px(p[1]||p[0],r.height)]});let effective=null;if(corners.flat().every(v=>v!==null)){const sums=[corners[0][0]+corners[1][0],corners[3][0]+corners[2][0],corners[0][1]+corners[3][1],corners[1][1]+corners[2][1]],scale=Math.min(1,...sums.map((v,i)=>v?(i<2?r.width:r.height)/v:1));effective=corners.map(c=>c.map(v=>v*scale))}
+   const parent=e.parentElement,p=parent&&shown(parent)?G.rect(parent):null,prev=e.previousElementSibling,pr=prev&&shown(prev)?G.rect(prev):null;
+   return {corners:values,effective,padding:['Top','Right','Bottom','Left'].map(k=>s['padding'+k]),margin:['Top','Right','Bottom','Left'].map(k=>s['margin'+k]),gap:[s.rowGap,s.columnGap],parentInsets:p?[r.left-p.left,r.top-p.top,p.right-r.right,p.bottom-r.bottom]:null,siblingGap:p&&pr&&/(flex|grid)/.test(getComputedStyle(parent).display)?{x:G.gap(pr,r,'x'),y:G.gap(pr,r,'y'),overlap:G.overlap(pr,r)}:null,shadow:s.boxShadow,backdrop:s.backdropFilter||s.webkitBackdropFilter||'none'}};
   const groups=[
    ['Layout','#app,.directory,.conversation,.crm,.panel-head,.contacts,.messages,.composer-frame'],
    ['Surface','.directory>.filters,.directory>.panel-head,.directory-group-toggle,.directory-primary-filters,.directory-primary-filters>button,#composer,#jumpBottom,dialog[open]'],
@@ -111,7 +174,8 @@ async function collectMobileGeometry(pg,engine,width,state){
    for(const [index,e] of nodes.entries()){const s=getComputedStyle(e),r=G.rect(e),id=e.id&&['app','composer','draft','jumpBottom','searchToggle','directoryMenuButton','directoryGroupButton','messages','contacts'].includes(e.id)?'#'+e.id:e.tagName.toLowerCase()+(e.dataset.uiSlot?'[data-ui-slot~="'+e.dataset.uiSlot.split(' ')[0]+'"]':'');
     const rec={owner,selector:id,index,rect:[r.left,r.top,r.width,r.height],font:[s.fontFamily,s.fontSize,s.lineHeight,s.fontWeight],gap:[s.rowGap,s.columnGap],radius:s.borderRadius,foreground:s.color,background:s.backgroundColor,image:s.backgroundImage==='none'?'none':s.backgroundImage.includes('gradient(')?s.backgroundImage:'non-gradient image',border:[s.borderTopWidth,s.borderTopColor],shadow:s.boxShadow,filter:s.backdropFilter||s.webkitBackdropFilter||'none',animation:s.animationName,transition:s.transitionDuration};
     if(owner==='Surface'&&e.matches('.directory>.panel-head,#jumpBottom')){const pseudo=getComputedStyle(e.matches('#jumpBottom')?e:e.closest('.directory'),'::before');rec.pseudo={background:pseudo.backgroundImage==='none'?'none':pseudo.backgroundImage.includes('gradient(')?pseudo.backgroundImage:'image',shadow:pseudo.boxShadow,filter:pseudo.backdropFilter||pseudo.webkitBackdropFilter||'none'}}
-    if(owner==='Typography'||owner==='Button'){const isText=owner==='Typography'||!!e.textContent.trim();if(isText){const c=contrast(e);rec.contrast=c;if(c.ratio!==undefined){const size=num(s.fontSize),weight=num(s.fontWeight),min=size>=24||size>=18.67&&weight>=700?3:4.5;if(c.ratio<min)finding('TEXT-CONTRAST',owner,id,index,c.ratio,min,'P1')}else audit.unknown.push({owner,selector:id,index,reason:c.reason})}}
+    if(['Layout','Surface','Button','Popup'].includes(owner))design.inventory.push({owner,selector:id,index,...inventory(e,s,r)});
+    if(owner==='Typography'||owner==='Button'){const isText=owner==='Typography'||!!e.textContent.trim();if(isText){const c=contrast(e);rec.contrast=c;if(c.ratio!==undefined){const size=num(s.fontSize),weight=num(s.fontWeight),min=size>=24||size>=18.67&&weight>=700?3:4.5;if(c.ratio<min)finding('TEXT-CONTRAST',owner,id,index,c.ratio,min,'P1')}else {audit.unknown.push({owner,selector:id,index,reason:c.reason});design.targets.push(target(e,s,owner,id,index,c.reason))}}}
     if(owner==='Button'&&!e.disabled){const touch=Math.min(r.width,r.height);if(touch<43.99)finding('TOUCH-44',owner,id,index,touch,44,'P1');const hasName=!!(e.getAttribute('aria-label')?.trim()||e.getAttribute('aria-labelledby')||e.getAttribute('title')?.trim()||e.textContent.trim());if(!hasName)finding('NAME-PROXY',owner,id,index,false,true,'P1')}
     if(owner==='Media'&&e.matches('img'))rec.media={natural:[e.naturalWidth,e.naturalHeight],fit:s.objectFit,loaded:e.complete&&e.naturalWidth>0};
     if(owner==='Typography'&&e.matches('#draft')&&num(s.fontSize)<16)finding('INPUT-FONT',owner,id,index,num(s.fontSize),16,'P1');
@@ -121,8 +185,8 @@ async function collectMobileGeometry(pg,engine,width,state){
   // Legacy geometric deltas are candidates, not new assertions; preserve owner-specific exceptions.
   for(const x of checks.filter(x=>x.delta===null||x.delta>1))finding('GEO-CANDIDATE','Geometry',x.id,0,x.delta,1,'P1');
   audit.summary={paint:audit.paint.length,findings:audit.findings.length,unknown:audit.unknown.length};audit.scope='intercepted synthetic fixture; no screenshot pixel contrast or native device claim';
-  const extra=state.startsWith('e0b-'),original=extra?{skipped:'legacy baseline mutates DOM; E0b is read-only'}:window.__fixtureGeoAudit();return {deep,unslop:audit,state,mode:matchMedia('(display-mode:standalone)').matches?'standalone':'browser',keyboard:app.dataset.keyboard,composerMode:c?.dataset.mode,viewport,safe,coverage,raw,details,missing,checks,issues:checks.filter(x=>x.delta===null||x.delta>1),original};
- },{state});assert(result.coverage.includes('shell')&&result.checks.some(c=>c.id==='shell-viewport')&&result.details.length>0);if(state==='contacts')assert(result.coverage.filter(k=>k.startsWith('top-control-')).length>=3);if(state==='popup')assert(result.coverage.includes('popup'));assert(result.original.skipped||result.original.error||Array.isArray(result.original.checks));if(!result.original.skipped&&!result.original.error){const revised=result.original.checks.filter(c=>/^(G08 |G10 |G11 |Mép phải nội dung \/ hàng|Mép phải tên \/ cột giờ)/.test(c.name));console.log('GEO-MOBILE-02 E1 revised '+engine+' '+width+' '+state,JSON.stringify({count:revised.length,issues:revised.filter(c=>!Number.isFinite(c.delta)||c.delta>1)}));assert(revised.length>0)}assert(result.unslop.coverage.some(x=>x.owner==='Layout'&&x.count>0)&&result.unslop.paint.length>0&&result.unslop.geometry===result.checks.length);const {unslop,...geo}=result;console.log('UI-UNSLOP-01 E0 '+engine+' '+width+' '+state,JSON.stringify(unslop));console.log('GEO-MOBILE-02 E0 '+engine+' '+width+' '+state,JSON.stringify(geo));return result;
+  audit.designE1=design;const extra=state.startsWith('e0b-'),original=extra?{skipped:'legacy baseline mutates DOM; E0b is read-only'}:window.__fixtureGeoAudit();return {deep,unslop:audit,state,mode:matchMedia('(display-mode:standalone)').matches?'standalone':'browser',keyboard:app.dataset.keyboard,composerMode:c?.dataset.mode,viewport,safe,coverage,raw,details,missing,checks,issues:checks.filter(x=>x.delta===null||x.delta>1),original};
+ },{state});assert(result.coverage.includes('shell')&&result.checks.some(c=>c.id==='shell-viewport')&&result.details.length>0);if(state==='contacts')assert(result.coverage.filter(k=>k.startsWith('top-control-')).length>=3);if(state==='popup')assert(result.coverage.includes('popup'));assert(result.original.skipped||result.original.error||Array.isArray(result.original.checks));if(!result.original.skipped&&!result.original.error){const revised=result.original.checks.filter(c=>/^(G08 |G10 |G11 |Mép phải nội dung \/ hàng|Mép phải tên \/ cột giờ)/.test(c.name));console.log('GEO-MOBILE-02 E1 revised '+engine+' '+width+' '+state,JSON.stringify({count:revised.length,issues:revised.filter(c=>!Number.isFinite(c.delta)||c.delta>1)}));assert(revised.length>0)}assert(result.unslop.coverage.some(x=>x.owner==='Layout'&&x.count>0)&&result.unslop.paint.length>0&&result.unslop.geometry===result.checks.length);const {unslop,...geo}=result;const design=unslop.designE1;delete unslop.designE1;assert(Object.values(design.controls).every(Boolean),JSON.stringify(design.controls));assert.equal(design.targets.length,unslop.unknown.length);if(state==='contacts'&&width===320)await designPixelCalibration(pg);design.pixels=await designPixelEvidence(pg,design.targets);console.log('UI-DESIGN-SYSTEM-01 E1 '+engine+' '+width+' '+state,JSON.stringify(design));console.log('UI-UNSLOP-01 E0 '+engine+' '+width+' '+state,JSON.stringify(unslop));console.log('GEO-MOBILE-02 E0 '+engine+' '+width+' '+state,JSON.stringify(geo));return result;
 }
 async function cacheFirstPriorityProof(){
  const html=require('node:fs').readFileSync('index.html','utf8'),start=html.indexOf('const auditBlobCache='),end=html.indexOf(' async function downloadLiveMedia',start);assert(start>=0&&end>start);
