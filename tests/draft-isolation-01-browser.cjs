@@ -41,9 +41,16 @@ const sdk='('+function(c){
   await open(0);await draft.fill('Bản nháp riêng A');await back();await open(1);assert.equal(await draft.inputValue(),'');
   await draft.fill('Bản nháp riêng B');await back();await open(0);assert.equal(await draft.inputValue(),'Bản nháp riêng A');
   assert.equal((await calls()).length,0);
-  // Actual selection/copy handler, no clipboard access beyond synthetic event.
-  const copied=await page.locator('[data-live-message-id="'+msg+'"]').evaluate((row,body)=>{const el=[row,...row.querySelectorAll('*')].find(n=>n.textContent===body);if(!el)throw Error('fixture debt text not found');const sel=window.getSelection(),range=document.createRange();range.selectNodeContents(el);sel.removeAllRanges();sel.addRange(range);const value=sel.toString();el.dispatchEvent(new Event('copy',{bubbles:true,cancelable:true}));sel.removeAllRanges();return value},debt);
-  assert.equal(copied.replace(/\r\n/g,'\n'),debt);
+  // ContentAPI renders multiline text as separate blocks. Use the real message
+  // action menu, whose copy contract preserves the original record verbatim.
+  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.fixture.copied=value}}})});
+  const message=page.locator('[data-live-message-id="'+msg+'"]');
+  await message.press('Shift+F10');
+  const menu=page.getByRole('dialog',{name:'Thao tác tin nhắn'});
+  await menu.getByRole('button',{name:'Sao chép',exact:true}).click();
+  await menu.getByText('Đã sao chép nguyên văn.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.copied),debt);
+  await menu.evaluate(d=>d.close());await menu.waitFor({state:'detached'});
   await back();await open(1);assert.equal(await draft.inputValue(),'Bản nháp riêng B');
   assert.equal(await paste(debt),true);assert.equal(await draft.inputValue(),'Bản nháp riêng B');
   await draft.fill(debt);await submit();await page.getByText(/Đã chặn gửi:/).waitFor();assert.equal((await calls()).length,0);
