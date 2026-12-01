@@ -63,5 +63,5 @@ export function buildComposerSource(raw){
  const c=s.indexOf(" async function sendOwnerMedia(approval=null,shared=null){"),d=s.indexOf(" async function signout(){",c);
  const m=s.indexOf(" async function mediaRequest(");
  assert(a>=0&&b>a&&m>0&&c>m&&d>c);
- return {action:s.slice(a,b),mediaRequest:s.slice(m,c),composer:s.slice(c,d)};
+ return {action:s.slice(a,b),mediaRequest:s.slice(m,c),composer:s.slice(c,d),html:s};
 }
