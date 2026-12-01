@@ -21,9 +21,6 @@ const path=x=>actor+"/"+room+"/"+x.id;
 for(const session of [A,B])sql("insert into media_batch_fixture.membership values("+[actor,session,room].map(q).join(",")+",true)");
 const count=()=>["message","asset","event"].map(t=>Number(sql("select count(*) from media_batch_fixture."+t)));
 const before=count();
-sql("insert into media_batch_fixture.intent_admission(actor,room,client_id,binding,issuer,holder,claimed,body,manifest) values("+[actor,room,client,"fixture-binding",A,A].map(q).join(",")+",false,"+q(body)+","+q(JSON.stringify(manifest))+"::jsonb)");
-assert.equal(sql("update media_batch_fixture.intent_admission set holder="+q(B)+" where actor="+q(actor)+" and client_id="+q(client)+" and holder="+q(A)+" and not claimed returning client_id"),client);
-assert.equal(sql("update media_batch_fixture.intent_admission set claimed=true where actor="+q(actor)+" and client_id="+q(client)+" and holder="+q(B)+" returning client_id"),client);
 const current=s=>sql("select allowed from media_batch_fixture.membership where actor="+q(actor)+" and room="+q(room)+" and session_id="+q(s))==="t";
 const reply=(status,value)=>new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}});
 let loseAck=true,storageReads=0,identityRace=null;
@@ -47,19 +44,19 @@ const makeTransport=()=>async(url,init)=>{
  if(p.p_action==="scope")return reply(200,{account:actor,session:s,contact:randomUUID()});
  if(p.p_client_id!==client)return reply(403,{});
  // Test-only RPC adapter. Actual PG commit enforces admission independently.
- const admitted=sql("select client_id from media_batch_fixture.intent_admission where actor="+q(actor)+" and client_id="+q(client)+" and holder="+q(s)+" and claimed");
- if(admitted!==client)return reply(403,{});
+ if(p.p_action==="issue_intent"){
+  try{return reply(200,{client_id:sql("select media_batch_fixture.issue_intent("+[actor,s,room,client.slice(3),p.p_body,JSON.stringify(p.p_manifest)].map(q).join(",")+")")})}catch{return reply(403,{})}
+ }
+ if(p.p_action==="handoff_intent"){
+  try{return reply(200,{transferred:sql("select media_batch_fixture.handoff_intent("+[actor,s,p.p_target_session,room,client.slice(3)].map(q).join(",")+")")==="t"})}catch{return reply(403,{})}
+ }
  if(p.p_action==="prepare"){
   const m=p.p_manifest.map(x=>({asset_id:x.id,sha256:x.content_hash,size:x.size_bytes,mime:x.mime_type}));
   if(p.p_body!==body||JSON.stringify(m)!==JSON.stringify(manifest))return reply(403,{});
-  sql("insert into media_batch_fixture.e6_ticket(actor,client_id,room,session_id,auth_user,body,manifest,expires_at) values("+[actor,client,room,s,user,body,JSON.stringify(p.p_manifest)].map(q).join(",")+",clock_timestamp()+interval '15 minutes') on conflict do nothing");
-  const ticket=loadTicket();
-  if(!ticket||ticket.session_id!==s||ticket.auth_user!==user||ticket.room!==room||ticket.body!==body)return reply(403,{});
-  // PostgreSQL jsonb does not preserve object-key order; compare structures.
-  try{assert.deepEqual(ticket.manifest,p.p_manifest)}catch{return reply(403,{})}
-  if(!committed()&&Date.parse(ticket.expires_at)<=Date.now())return reply(403,{});
-  return reply(200,{state:committed()?"committed":ticket.proof?"verified":"pending",expires_at:ticket.expires_at});
+  try{return reply(200,JSON.parse(sql("select media_batch_fixture.prepare_intent_ticket("+[actor,s,user,room,client.slice(3),body,JSON.stringify(p.p_manifest)].map(q).join(",")+")")))}catch{return reply(403,{})}
  }
+ const admitted=sql("select client_id from media_batch_fixture.intent_admission where actor="+q(actor)+" and client_id="+q(client)+" and holder="+q(s)+" and claimed");
+ if(admitted!==client)return reply(403,{});
  const ticket=loadTicket();
  if(!ticket||ticket.session_id!==s||ticket.auth_user!==user||ticket.room!==room||(!committed()&&Date.parse(ticket.expires_at)<=Date.now()))return reply(403,{});
  if(p.p_action==="read")return reply(200,ticket);
@@ -98,8 +95,25 @@ try{
  const restart=()=>{globalThis.fetch=makeTransport();handler=createHandler({base,service,origin})};
  const run=(s,route,data)=>handler(new Request(base+"/functions/v1/v21-media-owner-e6/"+route,{method:"POST",headers:{Origin:origin,Authorization:"Bearer "+bearer(s),"Content-Type":"application/json"},body:JSON.stringify(data)}));
  const prep={room,client_id:client,body,images},fin={room,client_id:client};
+ // Trusted staging lifecycle uses the same RPC transport and original caller
+ // authentication. This is NOT an exposed production route or JWT verifier.
+ const lifecycle=async(s,action,extra={})=>{
+  const auth=await globalThis.fetch(base+"/auth/v1/user",{headers:{Authorization:"Bearer "+bearer(s)},redirect:"error"});
+  assert.equal(auth.status,200);const u=await auth.json();
+  const claims=JSON.parse(Buffer.from(bearer(s).split(".")[1],"base64url").toString());
+  assert.equal(u.id,claims.sub);assert.equal(claims.session_id,s);assert.equal(claims.aal,"aal2");
+  return globalThis.fetch(base+"/rest/v1/rpc/v21_media_owner_e6",{method:"POST",redirect:"error",headers:{Authorization:"Bearer "+service},body:JSON.stringify({p_action:action,p_verified_claims:claims,p_room:room,p_client_id:client,...extra})});
+ };
+ assert.equal((await run(B,"prepare",prep)).status,403);
+ const issued=await lifecycle(A,"issue_intent",{p_body:body,p_manifest:manifest});assert.equal(issued.status,200);assert.equal((await issued.json()).client_id,client);
+ assert.equal((await lifecycle(A,"issue_intent",{p_body:body,p_manifest:manifest})).status,403);
+ assert.equal((await run(B,"prepare",prep)).status,403);assert.equal(loadTicket(),null);
+ const foreign=await lifecycle(A,"handoff_intent",{p_target_session:randomUUID()});assert.equal((await foreign.json()).transferred,false);
+ const grant=await lifecycle(A,"handoff_intent",{p_target_session:B});assert.equal((await grant.json()).transferred,true);
  assert.equal((await run(A,"prepare",prep)).status,403);assert.deepEqual(count(),before);
  const response=await run(B,"prepare",prep);assert.equal(response.status,200);assert.deepEqual((await response.json()).paths,images.map(path));
+ assert.equal(sql("select claimed from media_batch_fixture.intent_admission where "+key),"t");
+ const late=await lifecycle(A,"handoff_intent",{p_target_session:B});assert.equal((await late.json()).transferred,false);
  assert.equal((await run(A,"finish",fin)).status,403);
  for(const x of images)objectStore.set(path(x),{id:randomUUID(),version:"fixture-"+randomUUID(),bytes});
  restart();assert.equal(loadTicket().session_id,B);assert.equal(loadTicket().proof,null);
@@ -123,5 +137,5 @@ try{
  sql("update media_batch_fixture.membership set allowed=false where actor="+q(actor)+" and session_id="+q(B)+" and room="+q(room));
  assert.equal((await run(B,"finish",fin)).status,401);assert.deepEqual(count(),before.map((n,i)=>n+[1,2,1][i]));
  assert(calls.filter(([a,s])=>a==="finish"&&s===B).length===2);
- console.log("ACTION-ONCE E3g DURABLE E6 HANDLER PASS: persisted ticket/proof, recreated transport+handler before and after commit, corrupt-second/identity race/expiry denied, lost ACK retry zero Storage byte reads, full canonical ACK, one message/two assets/one event, revoked B denied; isolated RPC adapter only");
+ console.log("ACTION-ONCE E3h OWNER LIFECYCLE PASS: trusted staging issue/handoff, atomic claim+ticket, unissued/foreign/late rejected; DURABLE E6 HANDLER PASS: persisted ticket/proof, recreated transport+handler before and after commit, corrupt-second/identity race/expiry denied, lost ACK retry zero Storage byte reads, full canonical ACK, one message/two assets/one event, revoked B denied; isolated RPC adapter only");
 }finally{globalThis.fetch=original}
