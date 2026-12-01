@@ -23,7 +23,7 @@ export function buildAdmissionSQL(sourceDir){
  const from=phase2.indexOf("CREATE FUNCTION public.v21_media_owner_e6("),to=phase2.indexOf("$owner_e6$;",from);
  assert(from>0&&to>from);
  let dispatcher=phase2.slice(from,to+"$owner_e6$;".length);
- const replace=(a,b)=>{assert.equal(dispatcher.split(a).length,2,"exact owner patch anchor");dispatcher=dispatcher.replace(a,b)};
+ const replace=(a,b)=>{assert.equal(dispatcher.split(a).length,2,"exact owner patch anchor");dispatcher=dispatcher.replace(a,()=>b)};
  replace("CREATE FUNCTION public.v21_media_owner_e6(","CREATE OR REPLACE FUNCTION public.v21_media_owner_e6(");
  replace(" t v21_private.media_0v_ticket_e5%rowtype;"," t v21_private.media_0v_ticket_e5%rowtype;\n ad v21_private.media_0v_shared_intent%rowtype;\n has_ad boolean; shared boolean; av integer; cv integer; target uuid; transferred boolean;\n a jsonb; ord bigint; aid uuid; seen uuid[] := '{}';");
  // Preserve the original service-only RPC and its request-context restoration.
@@ -96,7 +96,7 @@ export function buildAdmissionSQL(sourceDir){
  replace(" END IF;\n PERFORM set_config('request.jwt.claims',coalesce(old_claims,''),true);","  END IF;\n END IF;\n PERFORM set_config('request.jwt.claims',coalesce(old_claims,''),true);");
  return `-- TEST ONLY. Requires the local runner sentinel; do not apply on a hosted project.
 DO $$ BEGIN
- IF current_setting('0v.fixture_actual_owner',true) IS DISTINCT FROM '1' OR current_database()<>'postgres'
+ IF current_setting('v0.fixture_actual_owner',true) IS DISTINCT FROM '1' OR current_database()<>'postgres'
  THEN RAISE EXCEPTION 'isolated owner fixture required'; END IF;
 END $$;
 CREATE TABLE v21_private.media_0v_shared_intent(
