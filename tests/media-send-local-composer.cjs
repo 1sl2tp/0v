@@ -11,7 +11,7 @@ const originalHTML=fs.readFileSync(process.env.MEDIA_RUNTIME_HTML,'utf8');
 function replaceOnce(s,from,to){assert.equal(s.split(from).length,2,'staging remap boundary');return s.replace(from,to)}
 let html=replaceOnce(originalHTML,"location.origin==='https://1sl2tp.github.io'","location.origin==='http://127.0.0.1:54321'");
 html=replaceOnce(html,"const endpoint='https://vtqhbhrkdxirqeqkgylo.supabase.co'","const endpoint='http://127.0.0.1:54321'");
-assert(html.includes('async function sendOwnerMedia(){')&&!html.includes('sendStagingMedia'));
+assert(html.includes('async function sendOwnerMedia(approval=null){')&&!html.includes('sendStagingMedia'));
 // An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
 assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
 const room='30000000-0000-4000-8000-000000000001';
@@ -94,8 +94,8 @@ function adapter(conf){
 (async()=>{
  const {key,tokens,users}=await read();
  for(const engine of [chromium,webkit])for(let count=1;count<=8;count++){
-  const name=engine.name(),label='E4 '+name+' '+count,browser=await engine.launch(),pages=[];
-  assert((await ask('begin',name,{n:count})).ok);let lost=false;
+  const name=engine.name(),label=(count===8?'Đối chiếu công nợ · mẫu staging\nCông nợ còn lại: 20\n':'')+'E4 '+name+' '+count,browser=await engine.launch(),pages=[];
+  assert((await ask('begin',name,{n:count})).ok);let lost=false,mediaAttempts=0;
   try{
    for(let i=0;i<2;i++){
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
@@ -107,12 +107,12 @@ function adapter(conf){
      if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
      if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
      if(u.origin===origin&&/^\/functions\/v1\/v21-media-owner-e6\/(prepare|finish)$/.test(u.pathname)){
-      const action=u.pathname.split('/').at(-1),credential=(await r.request().allHeaders()).authorization?.replace(/^Bearer /,'');
+      mediaAttempts++;const action=u.pathname.split('/').at(-1),credential=(await r.request().allHeaders()).authorization?.replace(/^Bearer /,'');
       const x=await ask(action,name,{credential,payload:r.request().postDataJSON()});
       if(action==='finish'&&count===8&&x.ok&&!lost){lost=true;return r.fulfill({status:503,body:'lost ACK'})}
       return r.fulfill({status:x.ok?200:403,contentType:'application/json',body:JSON.stringify(x)});
      }
-     if(u.origin===origin&&u.pathname.startsWith('/storage/v1/object/v21-media/'))return r.continue({url:u.href.replace('/object/v21-media/','/object/ci-media/'),headers:{...await r.request().allHeaders(),apikey:key}});
+     if(u.origin===origin&&u.pathname.startsWith('/storage/v1/object/v21-media/')){mediaAttempts++;return r.continue({url:u.href.replace('/object/v21-media/','/object/ci-media/'),headers:{...await r.request().allHeaders(),apikey:key}})}
      if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
      if(['blob:','data:'].includes(u.protocol))return r.continue();
      return r.abort();
@@ -146,8 +146,18 @@ function adapter(conf){
    await sender.waitForFunction(n=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===n&&!document.querySelector('#composer .send').disabled,count,{timeout:30000});
    assert.equal(await sender.locator('#draft').inputValue(),label);
    console.error('LOCAL E4 SOURCE '+name+' '+count+' '+source+' staged='+count);
-   await sender.locator('#composer .send').click();
-   if(count===8){await sender.getByText('Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.',{exact:true}).waitFor({timeout:30000});assert.equal(await sender.locator('[data-draft-media] .draft-media-item').count(),8);assert.equal(await sender.locator('#draft').inputValue(),label);await sender.locator('#composer .send').click()}
+   const draft=sender.locator('#draft'),submit=()=>sender.locator('#composer .send').click(),review=()=>sender.getByRole('dialog',{name:'Xác nhận đúng khách hàng'}),approve=()=>review().getByRole('button',{name:'Xác nhận gửi cho Hội thoại staging local',exact:true}).click();
+   if(count===1){
+    const mixed='Đối chiếu công nợ · mẫu staging\nCông nợ còn lại: 20\nTHÔNG BÁO GIÁ DẦU ĂN';
+    await draft.fill(mixed);await submit();await sender.getByText(/Đã chặn gửi:/).waitFor();assert.equal(mediaAttempts,0);
+    await draft.fill('x'.repeat(5191));await submit();await review().waitFor();assert.equal(mediaAttempts,0);
+    await review().evaluate(d=>d.close());await review().waitFor({state:'detached'});assert.equal(await draft.inputValue(),'x'.repeat(5191));assert.equal(mediaAttempts,0);
+    await submit();await review().waitFor();await draft.evaluate(e=>{e.value+=' thay đổi';e.dispatchEvent(new Event('input',{bubbles:true}))});await approve();await review().waitFor({state:'detached'});assert.equal(mediaAttempts,0);assert.equal(await sender.locator('[data-draft-media] .draft-media-item').count(),1);
+    await draft.fill(label);console.error('LOCAL E4 CAPTION BLOCK/CANCEL/STALE PASS '+name+' zero media requests');
+   }
+   await submit();
+   if(count===8){await review().waitFor();assert.equal(mediaAttempts,0);await approve()}
+   if(count===8){await sender.getByText('Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.',{exact:true}).waitFor({timeout:30000});assert.equal(await sender.locator('[data-draft-media] .draft-media-item').count(),8);assert.equal(await sender.locator('#draft').inputValue(),label);await submit();await review().waitFor();await approve()}
    await sender.waitForFunction(()=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===0&&document.querySelector('#draft').value==='',null,{timeout:30000});
    const {message_id,attempts}=await ask('status',name);assert(/^[0-9a-f-]{36}$/.test(message_id));assert.equal(attempts,count===8?2:1);
    const selector='[data-live-message-id="'+message_id+'"]';

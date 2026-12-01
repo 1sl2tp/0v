@@ -121,7 +121,7 @@ def run(host):
                     actor,evidence=owner.resolve(token,ROOM)
                     if actor!=a:raise PermissionError("sender")
                     if action=="prepare":
-                        assert x["body"]=="E4 "+engine+" "+str(case[1]) and len(x["images"])==case[1]
+                        assert x["body"]==("Đối chiếu công nợ · mẫu staging\nCông nợ còn lại: 20\n" if case[1]==8 else "")+"E4 "+engine+" "+str(case[1]) and len(x["images"])==case[1]
                         batch=Batch(actor,ROOM,evidence["session"],x["client_id"],x["body"],tuple(Image(i["id"],i["sha256"],i["size"],i["mime"],i["width"],i["height"],"pending") for i in x["images"]))
                         if case[1]==1:
                             # Simulate revision changing after resolve but before reserve.

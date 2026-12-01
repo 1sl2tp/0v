@@ -71,9 +71,9 @@ jobs:
           python -m pip install --only-binary=:all: -r "$GITHUB_WORKSPACE/fixtures/media-send/requirements.lock"
       - name: Validate E4 fixture syntax
         run: |
-          git cat-file -e 2a8765bc1da26c9769d6b351f81187d0efc392ab:index.html
-          git show 2a8765bc1da26c9769d6b351f81187d0efc392ab:index.html > "$RUNNER_TEMP/0v-e6-runtime.html"
-          test "$(git hash-object "$RUNNER_TEMP/0v-e6-runtime.html")" = c7e67bd3e1ae826c70eabddc2a85020becc94448
+          git cat-file -e b98f2ad931c638fac3725cadbe3d733b0d9c8a46:index.html
+          git show b98f2ad931c638fac3725cadbe3d733b0d9c8a46:index.html > "$RUNNER_TEMP/0v-e6-runtime.html"
+          test "$(git hash-object "$RUNNER_TEMP/0v-e6-runtime.html")" = 1f1b31f834ee768d0d598bd066af37bc3fb3813c
           node --check tests/media-send-local-composer.cjs
           python -m py_compile fixtures/media-send/local_composer_e4.py
       - name: Real Auth Storage atomic batch Realtime and 0v browser cache
