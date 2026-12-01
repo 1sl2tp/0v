@@ -6,7 +6,7 @@ const origin='https://1sl2tp.github.io/0v/',admin='00000000-0000-4000-8000-00000
 const name='Khách media mẫu',caption='Caption kiểm thử phục hồi ảnh';
 const sdk='('+function(c){
  const {admin,room}=c;const callbacks=[];
- window.fixtureWake=()=>callbacks.forEach(cb=>cb({eventType:'INSERT',new:{conversation_id:room}}));
+ window.fixtureWake=()=>{callbacks.forEach(cb=>cb({eventType:'INSERT',new:{conversation_id:room}}));return callbacks.length};
  window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin},access_token:'fixture-only'}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){callbacks.length=0},rpc:(n,a)=>window.__fixtureRPC(n,a),storage:{from(bucket){if(bucket!=='v21-media')throw Error('bucket');return {async info(key){return window.__fixtureInfo(key)},async download(key){try{const bytes=await window.__fixtureDownload(key);return {data:new Blob([new Uint8Array(bytes)],{type:key==='fixture/report.csv'?'text/csv':'image/png'})}}catch{return {error:{message:'fixture download failed'}}}}}}}})};
  const original=window.fetch.bind(window);window.fetch=async(input,init)=>{
   const u=new URL(typeof input==='string'?input:input.url,location.href);
@@ -57,7 +57,7 @@ function authority({withFile=false}={}){
  const browser=await engine.launch({headless:true});const server=authority();
  try{
   const install=async (p,active=server,metrics=null)=>{
-   await p.exposeFunction('__fixtureRPC',async(n,a)=>{if(metrics){if(n==='v0_admin_read'&&a.p_kind==='thread')metrics.thread++;if(n==='v0_admin_media_revisions')metrics.revisions++}return active.rpc(n,a)});
+   await p.exposeFunction('__fixtureRPC',async(n,a)=>{if(metrics){if(n==='v0_admin_read'&&a.p_kind==='thread')metrics.thread++;if(n==='v0_admin_read'&&a.p_kind==='directory')metrics.directory++;if(n==='v0_admin_media_revisions')metrics.revisions++}return active.rpc(n,a)});
    await p.exposeFunction('__fixtureMedia',active.media);
    await p.exposeFunction('__fixtureInfo',key=>{if(metrics)metrics.info++;return active.state.stored.has(key)?{data:{metadata:{eTag:'fixture-'+key}}}:{error:{statusCode:'404'}}});
    await p.exposeFunction('__fixtureDownload',async key=>{const bytes=await active.download(key);if(metrics&&key!=='fixture/report.csv'){metrics.downloads++;metrics.bytes+=bytes.length}return bytes});
@@ -115,7 +115,7 @@ function authority({withFile=false}={}){
   const ca=await browser.newContext({viewport:{width:390,height:844}}),cb=await browser.newContext({viewport:{width:390,height:844}});
   try{
    const a=await ca.newPage(),b=await cb.newPage();
-   const metrics=()=>({thread:0,revisions:0,info:0,downloads:0,bytes:0}),ma=metrics(),mb=metrics();
+   const metrics=()=>({thread:0,directory:0,revisions:0,info:0,downloads:0,bytes:0}),ma=metrics(),mb=metrics();
    for(const [page,s,m] of [[a,'A',ma],[b,'B',mb]]){
     await install(page,sharedServer,m);
     await page.exposeFunction('__sharedSubmit',(id,body,images)=>intent.submit(s,id,body,images));
@@ -142,13 +142,20 @@ function authority({withFile=false}={}){
    for(const page of [a,b])assert.equal(await page.evaluate(()=>typeof window.crmCacheStats),'function','enable existing cachecheck diagnostic');
    const persisted=async page=>{await page.waitForFunction(()=>{const s=window.crmCacheStats?.();return !!s&&s.durableWrites+s.durableWriteErrors>=2},{},{timeout:30000}).catch(async e=>{console.error('E3d cache persistence blocker',engine.name(),await stats(page));throw e});const s=await stats(page);assert(s.durableWrites>=2&&s.durableWriteErrors===0,JSON.stringify(s));return {writes:s.durableWrites,errors:s.durableWriteErrors,hits:s.durableHits}};
    const persistedA=await persisted(a),persistedB=await persisted(b);
-   const beforeA={...ma},beforeB={...mb};
-   for(const [page,prior] of [[a,beforeA],[b,beforeB]]){
-    await page.evaluate(()=>{fixtureWake();fixtureWake()});
-    await page.waitForFunction(async n=>(await window.__fixtureMetrics()).thread>n,prior.thread);
+   // Wait on Node-side counters, not a Promise-valued page predicate.
+   // The real runtime debounces events and then refreshes directory after thread.
+   const poll=async(fn,label)=>{const until=Date.now()+15000;while(!fn()){if(Date.now()>until)throw Error(label+' '+JSON.stringify({ma,mb}));await new Promise(r=>setTimeout(r,25))}};
+   const phase=async(page,m)=>{
+    await page.bringToFront();assert.equal(await page.evaluate(()=>document.hidden),false);
+    const prior={...m};const callbacks=await page.evaluate(()=>{fixtureWake();return fixtureWake()});
+    assert(callbacks>0,'Realtime callback registered');
+    await poll(()=>m.thread>prior.thread&&m.directory>prior.directory,'Realtime read not observed');
     await canonical(page);
-   }
-   const realtimeA=delta(ma,beforeA),realtimeB=delta(mb,beforeB),beforeF5={...mb};
+    // Wait through two paints so image materialization is included.
+    await page.evaluate(async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame)});
+    return delta(m,prior);
+   };
+   const realtimeA=await phase(a,ma),realtimeB=await phase(b,mb),beforeF5={...mb};
    assert(realtimeA.thread>0&&realtimeB.thread>0,JSON.stringify({realtimeA,realtimeB}));
    assert.equal(realtimeA.downloads+realtimeB.downloads,0);
    await b.reload();await ready(b);await canonical(b);assert.equal(sharedServer.state.calls.length,6);

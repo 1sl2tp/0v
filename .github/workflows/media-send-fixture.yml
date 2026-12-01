@@ -69,3 +69,15 @@ jobs:
           PGDATABASE=forward_fixture_ci psql -X -v ON_ERROR_STOP=1 -f fixtures/media-send/batch_transaction_fixture.sql
           python fixtures/media-send/batch_postgres_bridge_fixture.py
           test "$(psql -X -Atc 'select current_database()')" = media_fixture_ci
+
+      - name: Verify exact E6 handler with isolated admission and PostgreSQL owner
+        env:
+          MEDIA_FIXTURE_CI: '1'
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/0v-e6-handler-fixture"
+          mkdir -p "$stage"
+          npm install --prefix "$stage" --ignore-scripts --no-audit --no-fund --save-exact pngjs@7.0.0 jpeg-js@0.4.4
+          cp fixtures/media-send/e6-handler-staging.mjs "$stage/test.mjs"
+          sed -e 's|npm:pngjs@7.0.0|pngjs|' -e 's|npm:jpeg-js@0.4.4|jpeg-js|' fixtures/media-send/e6-handler-v1.mjs > "$stage/handler.node.mjs"
+          node "$stage/test.mjs"
