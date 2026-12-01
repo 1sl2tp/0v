@@ -14,7 +14,7 @@ const test=`
  const patch=(a,b)=>{assert.equal(html.split(a).length,2,"browser exact anchor");html=html.replace(a,()=>b)};
  patch("const mediaOwnerReady=contact=>location.origin==='https://1sl2tp.github.io'", "const mediaOwnerReady=contact=>location.origin==='http://127.0.0.1:8765'");
  patch("const endpoint='https://vtqhbhrkdxirqeqkgylo.supabase.co',publicKey=", "const endpoint='http://127.0.0.1:8765',publicKey=");
- patch(" async function signout(){eraseBillProgress();", " if(location.origin==='http://127.0.0.1:8765'&&new URLSearchParams(location.search).get('sharedintent')==='1'){window.fixtureOffer=targetSession=>sendOwnerMedia(null,{mode:'offer',targetSession});window.fixtureReceive=capsule=>sendOwnerMedia(null,capsule);}\n async function signout(){eraseBillProgress();");
+ patch(" async function signout(){eraseBillProgress();", " if(location.origin==='http://127.0.0.1:8765'&&new URLSearchParams(location.search).get('sharedintent')==='1'){window.fixtureOffer=targetSession=>sendOwnerMedia(null,{mode:'offer',targetSession});window.fixtureReceive=capsule=>sendOwnerMedia(null,capsule);}\\n async function signout(){eraseBillProgress();");
  // This HTML is fulfilled in ephemeral loopback contexts only. No service worker or real network.
  assert(!html.includes("https://vtqhbhrkdxirqeqkgylo.supabase.co"));
  const mediaRow=()=>{const m=sql("select row_to_json(m) from public.v21_messages m order by created_at desc limit 1");return m?JSON.parse(m):null};
@@ -45,7 +45,7 @@ const test=`
    return new Response(JSON.stringify(r.payload),{status:r.status,headers:{'Content-Type':'application/json'}});
   };
  }.toString()+')('+JSON.stringify({actor,room,user,token})+');';
- const reset=()=>{sql("truncate v21_private.media_0v_shared_intent,v21_private.media_0v_ticket_e5,public.v21_media_assets,v21_private.fixture_message_insert_observer,public.v21_messages;delete from storage.objects where bucket_id='v21-media'");store.clear();loseAck=true;reads=0};
+ const reset=()=>{sql("truncate v21_private.media_0v_shared_intent,v21_private.media_0v_ticket_e5,public.v21_media_assets,v21_private.fixture_message_insert_observer,public.v21_messages");adminSql("delete from storage.objects where bucket_id='v21-media'");store.clear();loseAck=true;reads=0};
  for(const engine of [chromium,webkit]){
   reset();let lostHandoff=true;
   const browser=await engine.launch({headless:true});
