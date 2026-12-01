@@ -1205,8 +1205,11 @@ const ActionController=(()=>{
  const journalName='0v.action.text.v1',maxRecords=256,recentMs=5000;
  const hex=/^[a-f0-9]{64}$/,commandKey=/^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  const assetId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+ const sharedKeyOK=k=>typeof k==='string'&&/^0v:[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(k);
+ const sharedKey=crypto=>'0v:'+crypto.randomUUID().replace(/^(.{14})4/,(_,prefix)=>prefix+'8');
+ const sharedSpecOK=(x,count)=>!!x&&(x.mode==='offer'?assetId.test(x.targetSession)&&Object.keys(x).length===2:x.mode==='receive'&&Object.keys(x).length===3&&sharedKeyOK(x.key)&&assetIdsOK(x.assetIds)&&x.assetIds.length===count);
  const assetIdsOK=ids=>Array.isArray(ids)&&ids.length>=1&&ids.length<=8&&ids.every(id=>typeof id==='string'&&assetId.test(id))&&new Set(ids).size===ids.length;
- const recordOK=r=>r&&typeof r==='object'&&commandKey.test(r.key)&&typeof r.salt==='string'&&r.salt.length===36&&hex.test(r.fingerprint)&&Number.isFinite(r.at)&&r.at>0&&(r.ackAt===null||(Number.isFinite(r.ackAt)&&r.ackAt>=r.at))&&(r.assetIds===undefined||assetIdsOK(r.assetIds));
+ const recordOK=r=>r&&typeof r==='object'&&commandKey.test(r.key)&&typeof r.salt==='string'&&r.salt.length===36&&hex.test(r.fingerprint)&&Number.isFinite(r.at)&&r.at>0&&(r.ackAt===null||(Number.isFinite(r.ackAt)&&r.ackAt>=r.at))&&(r.assetIds===undefined||assetIdsOK(r.assetIds))&&(!r.shared||(sharedKeyOK(r.key)&&assetIdsOK(r.assetIds)&&['offer','receive'].includes(r.shared.mode)&&['new','issued','transferred','received'].includes(r.shared.stage)&&(r.shared.mode==='offer'?assetId.test(r.shared.targetSession)&&r.shared.stage!=='received':r.shared.stage==='received'&&r.shared.targetSession===null)));
  function readJournal(storage){
   const raw=storage.getItem(journalName);if(raw===null)return {};
   const records=JSON.parse(raw);
@@ -1222,14 +1225,15 @@ const ActionController=(()=>{
   return r?.ackAt===null?(r.assetIds?'media':'text'):null;
  }
  async function textPending(account,contact,e=env()){return (await pendingKind(account,contact,e))==='text'}
- async function runMedia({account,contact,room,body,images,priorKey=null,priorAt=null,valid,sessionValid},execute,e=env()){
+ async function runMedia({account,contact,room,body,images,priorKey=null,priorAt=null,valid,sessionValid,shared=null},execute,e=env()){
   if(!Array.isArray(images)||images.length<1||images.length>8||!images.every(x=>x&&hex.test(x.sha256)&&Number.isSafeInteger(x.size)&&x.size>0&&['image/png','image/jpeg'].includes(x.mime)&&Number.isInteger(x.width)&&Number.isInteger(x.height)&&x.width>0&&x.height>0))throw Error('invalid_media_manifest');
   // Only this salted digest and random asset IDs reach the metadata journal.
   // No caption, per-image hash, image bytes, storage path or recipient name is persisted.
   const payload=JSON.stringify(['media-v1',room,body,images.map(x=>[x.sha256,x.size,x.mime,x.width,x.height])]);
-  return runText({account,contact,body:payload,assetCount:images.length,priorKey,priorAt,valid,sessionValid},execute,e);
+  if(shared&&!sharedSpecOK(shared,images.length))throw Error('invalid_shared_intent');
+  return runText({account,contact,body:payload,assetCount:images.length,priorKey,priorAt,valid,sessionValid,shared},execute,e);
  }
- async function runText({account,contact,body,assetCount=0,priorKey=null,priorAt=null,valid,sessionValid},execute,e=env()){
+ async function runText({account,contact,body,assetCount=0,priorKey=null,priorAt=null,valid,sessionValid,shared=null},execute,e=env()){
   if(!Number.isInteger(assetCount)||assetCount<0||assetCount>8)throw Error('invalid_asset_count');
   if(!e.storage||!e.locks?.request||!e.crypto?.subtle||!e.crypto?.randomUUID)return 'unavailable';
   if(!valid())return 'stale';
@@ -1244,18 +1248,22 @@ const ActionController=(()=>{
     const fingerprint=await digest(e.crypto,JSON.stringify([salt,body]));
     if(!valid())return {status:'stale'};
     const now=e.now(),same=!!old&&old.fingerprint===fingerprint&&(old.assetIds?.length||0)===assetCount;
+    const matchesShared=r=>!shared?!r.shared:shared.mode==='offer'?r.shared?.mode==='offer'&&r.shared.targetSession===shared.targetSession:r.shared?.mode==='receive'&&r.key===shared.key&&JSON.stringify(r.assetIds)===JSON.stringify(shared.assetIds);
     if(old&&old.ackAt===null){
+     if(!matchesShared(old))return {status:'conflict'};
      if(!same||(priorKey&&priorKey!==old.key))return {status:'conflict'};
      return {command:old};
     }
     if(old&&priorKey&&priorKey!==old.key)return {status:'conflict'};
-    if(same&&priorKey===old.key)return {command:old};
+    if(same&&priorKey===old.key&&matchesShared(old))return {command:old};
+    if(shared?.mode==='receive'&&old?.key===shared.key)return same&&matchesShared(old)?{command:old}:{status:'conflict'};
     if(old&&priorKey)return {status:'conflict'};
     if(same&&now-old.ackAt<recentMs)return {status:'recent'};
     // Only confirmed, aged records are evicted. Unknown commits are never expired into new IDs.
     for(const [id,r] of Object.entries(records))if(id!==k&&r.ackAt!==null&&now-r.ackAt>=recentMs)delete records[id];
     if(!old&&Object.keys(records).length>=maxRecords)return {status:'full'};
-    const command={key:priorKey||'0v:'+e.crypto.randomUUID(),salt,fingerprint,at:priorAt||now,ackAt:null,...(assetCount?{assetIds:Array.from({length:assetCount},()=>e.crypto.randomUUID())}:{})};
+    if(shared&&priorKey)return {status:'conflict'};
+    const command={key:shared?.mode==='receive'?shared.key:shared?.mode==='offer'?sharedKey(e.crypto):priorKey||'0v:'+e.crypto.randomUUID(),salt,fingerprint,at:priorAt||now,ackAt:null,...(assetCount?{assetIds:shared?.mode==='receive'?[...shared.assetIds]:Array.from({length:assetCount},()=>e.crypto.randomUUID())}:{}),...(shared?{shared:{mode:shared.mode,stage:shared.mode==='offer'?'new':'received',targetSession:shared.mode==='offer'?shared.targetSession:null}}:{})};
     if(!recordOK(command))throw Error('action_journal_invalid_command');
     records[k]=command;e.storage.setItem(journalName,JSON.stringify(records));
     return {command};
@@ -1269,7 +1277,13 @@ const ActionController=(()=>{
     if(!current||current.key!==command.key||current.fingerprint!==command.fingerprint)throw Error('action_journal_conflict');
     records[k]={...current,ackAt:Math.max(current.at,e.now())};e.storage.setItem(journalName,JSON.stringify(records));
    });
-   await execute(command,acknowledge);
+   const advanceShared=stage=>e.locks.request(journalName,{mode:'exclusive'},()=>{
+    if(!sessionValid()||!valid()||command.shared?.mode!=='offer')throw Error('action_scope');
+    const records=readJournal(e.storage),r=records[k];
+    if(!r||r.key!==command.key||r.fingerprint!==command.fingerprint||r.shared?.mode!=='offer'||r.shared.targetSession!==command.shared.targetSession||!((r.shared.stage==='new'&&stage==='issued')||(r.shared.stage==='issued'&&stage==='transferred')||r.shared.stage===stage))throw Error('shared_state');
+    records[k]={...r,shared:{...r.shared,stage}};e.storage.setItem(journalName,JSON.stringify(records));
+   });
+   await execute(command,acknowledge,advanceShared);
    return 'executed';
   });
  }
@@ -3699,6 +3713,44 @@ function mountLiveChat(root){
  liveReleaseBlockers=()=>{const reasons=[];if(root.hidden||!scope?.approved||restoring||busy||heartbeatBusy)reasons.push('live-boot');if(root.dataset.screen!=='contacts')reasons.push('live-screen');if(sending||pending.size||navigationPending||liveSyncBusy)reasons.push('live-busy');if(draft.value||[...drafts.values()].some(Boolean)||DraftMedia.any()||DraftMedia.busy())reasons.push('draft');return reasons};
  let draftOwner=null;
  const mediaPending=new Map();
+ // ACTION-ONCE release integration: default OFF until the existing owner capability is authorized.
+ // This is a build-time release gate, not a user or URL setting.
+ const sharedMediaReleaseEnabled=false;
+ let sharedMediaCapability=null;
+ const sharedMediaAllowed=()=>sharedMediaReleaseEnabled&&!!scope?.approved&&sharedMediaCapability?.owner===scope&&sharedMediaCapability.contact===selected&&sharedMediaCapability.room===rows.find(r=>r.id===selected)?.conversationId&&sharedMediaCapability.epoch===navigationEpoch&&active===selected&&root.dataset.screen==='chat'&&!navigationPending&&!root.hidden;
+ const sharedMediaUUID=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+ const sharedMediaCode=v=>v&&Object.keys(v).sort().join(',')==='assetIds,key,mode'&&v.mode==='receive'&&typeof v.key==='string'&&/^0v:[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v.key)&&Array.isArray(v.assetIds)&&v.assetIds.length>=1&&v.assetIds.length<=8&&v.assetIds.every(sharedMediaUUID)&&new Set(v.assetIds).size===v.assetIds.length;
+ function presentSharedTransfer(capsule){
+  if(!sharedMediaAllowed()||!sharedMediaCode(capsule)||PopupController.active)return;
+  const code=document.createElement('textarea');code.readOnly=true;code.setAttribute('aria-label','Mã chuyển gửi');code.value=JSON.stringify(capsule);
+  Popup.open({type:'form',title:'Mã chuyển gửi',description:'Chuyển mã này riêng cho thiết bị nhận. Không chứa nội dung tin, ảnh hoặc token. Không gửi mã vào hội thoại khách hàng.',content:code});
+ }
+ async function openSharedMedia(){
+  if(!sharedMediaReleaseEnabled||sending||PopupController.active)return;
+  const owner=scope,contact=rows.find(r=>r.id===selected),route=navigationEpoch;
+  if(!owner?.approved||!contact||!mediaOwnerReady(contact)||active!==contact.id||root.dataset.screen!=='chat'||navigationPending)return;
+  const lease=ActionController.claim(owner,'shared-menu');if(!lease)return;
+  sharedMediaCapability=null;
+  const same=()=>scope===owner&&selected===contact.id&&active===contact.id&&rows.some(r=>r.id===contact.id&&r.conversationId===contact.conversationId)&&root.dataset.screen==='chat'&&!navigationPending&&route===navigationEpoch&&!root.hidden;
+  try{
+   const result=await mediaRequest(owner,contact,{room:contact.conversationId},'capability',{room:contact.conversationId});
+   if(!same()||result.protocol!=='action-once-media-v1'||result.account!==owner.accountId||result.contact!==contact.id||result.room!==contact.conversationId||!sharedMediaUUID(result.session))throw Error('shared_capability');
+   sharedMediaCapability=Object.freeze({owner,contact:contact.id,room:contact.conversationId,epoch:route,session:result.session});
+   const own=document.createElement('input');own.readOnly=true;own.value=result.session;own.setAttribute('aria-label','Mã phiên thiết bị này');
+   const target=Input.create({type:'text',label:'Mã phiên thiết bị nhận',placeholder:'Mã phiên thiết bị nhận'});target.autocomplete='off';
+   const receive=document.createElement('textarea');receive.setAttribute('aria-label','Mã chuyển gửi nhận được');receive.placeholder='Dán mã chuyển gửi';receive.autocomplete='off';
+   const after=(d,shared)=>{d.addEventListener('close',()=>{if(same()&&sharedMediaAllowed())void sendOwnerMedia(null,shared).then(presentSharedTransfer)},{once:true});Popup.close(d)};
+   Popup.open({type:'form',title:'Chuyển gửi giữa thiết bị',description:'Chọn cùng khách hàng, đúng caption và ảnh trên hai thiết bị đã đăng nhập AAL2. Chỉ chuyển mã riêng giữa thiết bị.',content:[own,target,receive],actions:[
+    {kind:'outline',text:'Chuyển quyền gửi',onClick:d=>{const v=target.value.trim();if(!sharedMediaUUID(v)||v===result.session){setSendStatus('Mã phiên nhận không hợp lệ.');return}after(d,{mode:'offer',targetSession:v})}},
+    {kind:'outline',text:'Nhận và gửi',onClick:d=>{let v;try{if(receive.value.length>1024)throw Error('size');v=JSON.parse(receive.value)}catch{setSendStatus('Mã chuyển gửi không hợp lệ.');return}if(!sharedMediaCode(v)){setSendStatus('Mã chuyển gửi không hợp lệ.');return}after(d,v)}}
+   ]});
+  }catch{if(same())setSendStatus('Máy chủ chưa hỗ trợ chuyển gửi an toàn. Không gửi hoặc chuyển quyền.')}
+  finally{ActionController.release(lease)}
+ }
+ if(sharedMediaReleaseEnabled){
+  const transferButton=Button.create({kind:'text',text:'Chuyển gửi giữa thiết bị',onClick:()=>void openSharedMedia()});
+  transferButton.type='button';transferButton.dataset.sharedMediaAction='true';frame.prepend(transferButton);
+ }
  const mediaOwnerReady=contact=>location.origin==='https://1sl2tp.github.io'&&!!scope?.approved&&!standaloneBills&&ThreadBillAutoPolicy.uuid(scope.accountId)&&ThreadBillAutoPolicy.uuid(contact?.conversationId);
  const mediaItemReady=item=>item.kind==='image'&&['image/png','image/jpeg'].includes(item.mime)&&item.blob instanceof Blob&&item.blob.size>0&&item.blob.size<=15728640&&Number.isInteger(item.width)&&Number.isInteger(item.height)&&item.width>0&&item.height>0&&item.width<=4096&&item.height<=4096&&item.width*item.height<=4000000;
  const mediaDraftStatus=id=>mediaPending.has(id)?'Tin ảnh chưa xác nhận. Bấm Gửi để thử lại cùng tin.':!DraftMedia.list(id).length?'':!mediaOwnerReady(rows.find(r=>r.id===id))?'Chưa có hội thoại hoặc API gửi ảnh chưa sẵn sàng.':DraftMedia.list(id).every(mediaItemReady)?'':'Chỉ gửi PNG/JPEG tối đa 15 MB, 4096 px và 4 triệu pixel mỗi ảnh.';
@@ -4045,7 +4097,10 @@ function mountLiveChat(root){
    return result;
   }finally{clearTimeout(timer)}
  }
- async function sendOwnerMedia(approval=null){
+ async function sendOwnerMedia(approval=null,shared=null){
+  // No query flag or localStorage can enable shared admission. Capability is scoped to this live owner/room.
+  if(shared&&!sharedMediaAllowed())return;
+  if(shared)shared=Object.freeze({...shared,...(shared.assetIds?{assetIds:Object.freeze([...shared.assetIds])}:{})});
   const contact=rows.find(r=>r.id===selected),owner=scope,items=contact?DraftMedia.list(contact.id):[],body=Input.commitMessage(draft.value).text;
   if(!owner||!contact||!mediaOwnerReady(contact)||sending||isTextComposing(draft)||DraftMedia.pending(contact.id)||pending.has(contact.id))return;
   const id=contact.id,room=contact.conversationId,prior=mediaPending.get(id);
@@ -4053,7 +4108,7 @@ function mountLiveChat(root){
   if(!prior&&(!items.length||items.length>8||!items.every(mediaItemReady)))return;
   // DRAFT-ISOLATION-01: caption must pass the same policy before any media ticket/upload.
   if(draftOwner?.session!==owner||draftOwner.contact!==id||active!==id||root.dataset.screen!=='chat'||navigationPending){setSendStatus('Bản nháp chưa xác nhận đúng khách. Mở lại hội thoại.');return}
-  const selection=JSON.stringify([prior?.client_id||null,items.map(x=>x.key)]);
+  const selection=JSON.stringify([prior?.client_id||null,items.map(x=>x.key),shared]);
   if(prior&&(prior.body!==body||JSON.stringify(prior.items.map(x=>x.key))!==JSON.stringify(items.map(x=>x.key)))){setSendStatus('Tin ảnh trước chưa xác nhận. Khôi phục đúng nội dung và ảnh trước khi thử lại.');return}
   const isolation=DraftIsolation.inspect(room,body);
   if(isolation.blocked){setSendStatus('Đã chặn gửi: nội dung lẫn công nợ, thông báo hoặc dữ liệu khách khác. Tách nội dung trước khi gửi.');return}
@@ -4061,7 +4116,7 @@ function mountLiveChat(root){
    const ticket=DraftIsolation.bind(owner,id,room,navigationEpoch,body);
    const review=View.text({role:'detail',text:body,tag:'div'});review.style.whiteSpace='pre-wrap';
    Popup.open({type:'confirm',title:'Xác nhận đúng khách hàng',description:'Người nhận: '+contact.name+' · '+items.length+' ảnh · '+body.length+' ký tự. Kiểm tra toàn bộ nội dung bên dưới.',content:review,actions:[{kind:'outline',text:'Xác nhận gửi cho '+contact.name,once:true,onClick:d=>{
-    d.addEventListener('close',()=>{if(scope===owner&&selected===id&&DraftIsolation.matches(ticket,scope,selected,rows.find(r=>r.id===selected)?.conversationId,navigationEpoch,Input.commitMessage(draft.value).text)&&selection===JSON.stringify([mediaPending.get(id)?.client_id||null,DraftMedia.list(id).map(x=>x.key)]))void sendOwnerMedia({ticket,selection})},{once:true});Popup.close(d)
+    d.addEventListener('close',()=>{if(scope===owner&&selected===id&&DraftIsolation.matches(ticket,scope,selected,rows.find(r=>r.id===selected)?.conversationId,navigationEpoch,Input.commitMessage(draft.value).text)&&selection===JSON.stringify([mediaPending.get(id)?.client_id||null,DraftMedia.list(id).map(x=>x.key),shared]))void sendOwnerMedia({ticket,selection},shared).then(capsule=>{if(shared)presentSharedTransfer(capsule)})},{once:true});Popup.close(d)
    }}]});return
   }
   const route=navigationEpoch,lease=ActionController.claim(owner,'media:'+id);
@@ -4069,7 +4124,7 @@ function mountLiveChat(root){
   sending=true;updateComposer();setSendStatus('Đang gửi ảnh…');
   const current=()=>scope===owner&&owner.approved&&rows.some(r=>r.id===id&&r.conversationId===room);
   const valid=()=>current()&&selected===id&&active===id&&draftOwner?.session===owner&&draftOwner.contact===id&&root.dataset.screen==='chat'&&!navigationPending&&route===navigationEpoch&&Input.commitMessage(draft.value).text===body&&!DraftMedia.pending(id)&&JSON.stringify(DraftMedia.list(id).map(x=>x.key))===JSON.stringify(items.map(x=>x.key));
-  let confirmed=false;
+  let confirmed=false,transfer=null;
   try{
    const images=prior?prior.images:[];
    if(!prior)for(const item of items){
@@ -4077,12 +4132,52 @@ function mountLiveChat(root){
     images.push({sha256:digest,size:bytes.byteLength,mime:item.mime,width:item.width,height:item.height});
    }
    if(!valid())return;
-   const outcome=await ActionController.runMedia({account:owner.accountId,contact:id,room,body,images,priorKey:prior?.client_id||null,priorAt:prior?.at||null,valid,sessionValid:current},async(command,acknowledge)=>{
+   const outcome=await ActionController.runMedia({account:owner.accountId,contact:id,room,body,images,priorKey:prior?.client_id||null,priorAt:prior?.at||null,valid,sessionValid:current,shared},async(command,acknowledge,advanceShared)=>{
    let batch=prior;
    if(batch&&JSON.stringify(batch.images.map(x=>x.id))!==JSON.stringify(command.assetIds))throw Error('media_journal_conflict');
    if(!batch){
     const manifest=images.map((x,i)=>({id:command.assetIds[i],sha256:x.sha256,size:x.size,mime:x.mime,width:x.width,height:x.height}));
     batch={client_id:command.key,at:command.at,room,body,items:[...items],images:manifest,paths:null,uploaded:new Set()};mediaPending.set(id,batch);
+   }
+   if(command.shared?.mode==='offer'){
+    if(!valid())throw Error('action_scope');
+    if(command.shared.stage==='new'){
+     const issued=await mediaRequest(owner,contact,batch,'issue',{room,client_id:batch.client_id,body:batch.body,images:batch.images});
+     if(issued.client_id!==batch.client_id)throw Error('shared_issue_ack');
+     await advanceShared('issued');
+    }
+    if(command.shared.stage!=='transferred'){
+     if(!valid())throw Error('action_scope');
+     const grant=await mediaRequest(owner,contact,batch,'handoff',{room,client_id:batch.client_id,target_session:command.shared.targetSession});
+     if(grant.transferred!==true)throw Error('shared_handoff_denied');
+     await advanceShared('transferred');
+    }
+    if(command.shared.stage==='transferred'){
+     const receipt=await mediaRequest(owner,contact,batch,'receipt',{room,client_id:batch.client_id});
+     if(receipt.state==='committed'){
+      batch.paths=batch.images.map(x=>owner.accountId+'/'+room+'/'+x.id);
+      const ack=receipt.ack,m=ack?.message;
+   if(!current()||!ThreadBillAutoPolicy.uuid(m?.id)||m.conversation_id!==room||m.sender_account_id!==owner.accountId||m.client_id!==batch.client_id||m.body!==batch.body||!Array.isArray(ack.media)||ack.media.length!==batch.images.length||!ack.media.every((a,i)=>{const x=batch.images[i];return a.id===x.id&&a.message_id===m.id&&a.conversation_id===room&&a.owner_account_id===owner.accountId&&a.storage_key===batch.paths[i]&&a.kind==='image'&&a.content_hash===x.sha256&&Number(a.size_bytes)===x.size&&a.mime_type===x.mime&&a.width_px===x.width&&a.height_px===x.height&&a.sort_index===i&&!a.deleted_at}))throw Error('media_ack');
+
+      if(!valid())throw Error('action_scope');
+      await acknowledge();if(!current())return;
+      confirmed=true;mediaPending.delete(id);
+      for(const item of batch.items)DraftMedia.remove(id,item.key);
+      if(selected===id&&draftOwner?.session===owner&&draftOwner.contact===id&&Input.commitMessage(draft.value).text===batch.body){draft.value='';drafts.delete(id)}
+      if(selected===id)setSendStatus('');
+      await loadDirectory();
+      if(current()&&selected===id&&root.dataset.screen==='chat'){
+       const fresh=rows.find(r=>r.id===id),n=choice,s=await fetchLiveSnapshot(fresh,owner,n);
+       if(s&&scope===owner&&choice===n)renderLiveSnapshot(s,fresh,owner,n,{preserve:true});
+      }
+      return;
+     }
+     if(receipt.state!=='pending')throw Error('shared_receipt_state');
+    }
+    // No ticket, upload, finish, or fake sent bubble on the offering device.
+    transfer=Object.freeze({mode:'receive',key:command.key,assetIds:Object.freeze([...command.assetIds])});
+    if(valid())setSendStatus('Đã chuyển quyền gửi. Chờ thiết bị nhận xác nhận tin; không gửi thêm.');
+    return;
    }
    if(!batch.paths){
     const ticket=await mediaRequest(owner,contact,batch,'prepare',{room,client_id:batch.client_id,body:batch.body,images:batch.images});
@@ -4109,6 +4204,7 @@ function mountLiveChat(root){
     if(s&&scope===owner&&choice===n)renderLiveSnapshot(s,fresh,owner,n,{preserve:true});
    }
    });
+   if(transfer)return transfer;
    if(current()&&selected===id&&outcome!=='executed'&&outcome!=='stale'){
     const messages={busy:'Lệnh gửi đang được xử lý ở phiên khác. Không gửi thêm.',recent:'Ảnh và caption giống vừa được xác nhận. Không gửi trùng; nếu muốn gửi lại, thử sau 5 giây.',conflict:'Lệnh gửi trước chưa xác nhận. Khôi phục đúng nội dung và ảnh trước khi thử lại.',full:'Có nhiều lệnh chưa xác nhận. Cần đối chiếu trước khi gửi.',unavailable:'Thiết bị chưa hỗ trợ khóa lệnh an toàn. Chưa gửi ảnh.'};
     setSendStatus(messages[outcome]||'Chưa thể khóa lệnh gửi ảnh an toàn.');
