@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --test tests/callback-01-policy.test.mjs
+      - run: node --test tests/draft-isolation-01.test.mjs
       - run: node audit-design.cjs
       - name: Verify snapshot and version
         run: |
