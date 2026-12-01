@@ -19,13 +19,14 @@ KEY=status["ANON_KEY"]; SERVICE=status["SERVICE_ROLE_KEY"]
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 opener=build_opener(ProxyHandler({}),NoRedirect())
-def req(path,token=None,method="GET",body=None,mime="application/json",deny=False):
+def req(path,token=None,method="GET",body=None,mime="application/json",deny=False,limit=None):
     assert path.startswith(("/auth/v1/","/storage/v1/","/rest/v1/"))
     data=body if isinstance(body,bytes) else (json.dumps(body).encode() if body is not None else None)
     headers={"apikey":KEY,"Authorization":"Bearer "+(token or KEY),"Content-Type":mime,"x-upsert":"false"}
     try:
         with opener.open(Request(BASE+path,data=data,headers=headers,method=method),timeout=20) as r:
-            result=r.read()
+            result=r.read() if limit is None else r.read(limit+1)
+            if limit is not None and len(result)>limit: raise ValueError("bounded Storage read")
             assert not deny,"unexpected allowed request"
             return result
     except HTTPError as e:
@@ -1156,7 +1157,7 @@ def e5_reserve(batch,legacy=False):
         for m in manifest:
             stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
     sql(stmt+"end $reserve$; commit;")
-def e5_attest(batch,legacy=False):
+def e5_attest(batch,legacy=False,persist=True):
     client,body,manifest,blobs=batch; proofs=[]
     for m,data in zip(manifest,blobs):
         path=m["storage_key"]
@@ -1177,25 +1178,148 @@ def e5_attest(batch,legacy=False):
                 print("LOCAL E6 UPLOAD EXPIRED/REVISION DENIED",flush=True)
         req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
         req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        if not persist: continue
         ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
         before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
         verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
         assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
         assert before==json.loads(sql(ident)) and before["object_version"]
         proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
-    if not legacy:
+    if not legacy and persist:
         call="ci_media_private.attest_0v_media_e6("+",".join(map(q,(e5_room,client,body,json.dumps(manifest),json.dumps(proofs))))+")"
         changed=[dict(p) for p in proofs]; changed[0]["object_version"]="changed"
         bad="ci_media_private.attest_0v_media_e6("+",".join(map(q,(e5_room,client,body,json.dumps(manifest),json.dumps(changed))))+")"
         sql("begin; "+e5_context(e5_verified)+" do $attest$ begin begin perform "+bad+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_object_version_conflict' then raise; end if; end; perform "+call+"; perform "+call+"; begin perform "+bad+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_proof_conflict' then raise; end if; end; end $attest$; commit;")
         print("LOCAL E6 TICKET UPLOAD PASS n="+str(len(manifest))+" no public ticket",flush=True)
         print("LOCAL E6 RESERVE/ATTEST PASS n="+str(len(manifest)),flush=True)
+# CHAT 68f1bb3: same private server transport, isolated owner adapters only.
+"""Private E6 server transport candidate, NOT DEPLOYED.
+
+Owner adapters must be bound to verified Auth, private ticket transactions,
+bounded Storage reads and the existing E5 writer. No public SQL, second
+writer, client proof, client-selected bucket or service credentials in replies.
+The injected verifier is the existing strict general_image_verify implementation.
+"""
+import re
+
+MAX_BYTES = 15 * 1024 * 1024
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+SHA = re.compile(r"[0-9a-f]{64}")
+def uuid_ok(value):
+    return isinstance(value, str) and UUID.fullmatch(value) is not None
+
+def verify_ticket_bytes(account, room, manifest, owner, verify_image):
+    if not uuid_ok(account) or not uuid_ok(room):
+        raise ValueError("scope")
+    if not isinstance(manifest, list) or not 1 <= len(manifest) <= 8:
+        raise ValueError("count")
+    proofs = []
+    seen = set()
+    for index, asset in enumerate(manifest):
+        if not isinstance(asset, dict):
+            raise ValueError("asset")
+        aid = asset.get("id")
+        if not uuid_ok(aid) or aid in seen:
+            raise ValueError("asset identity")
+        seen.add(aid)
+        path = account + "/" + room + "/" + aid
+        size = asset.get("size_bytes")
+        width = asset.get("width_px")
+        height = asset.get("height_px")
+        digest = asset.get("content_hash")
+        mime = asset.get("mime_type")
+        if (asset.get("storage_key") != path or asset.get("kind") != "image"
+                or type(asset.get("sort_index")) is not int or asset["sort_index"] != index
+                or type(size) is not int or not 1 <= size <= MAX_BYTES
+                or mime not in ("image/png", "image/jpeg")
+                or not isinstance(digest, str) or not SHA.fullmatch(digest)
+                or type(width) is not int or type(height) is not int
+                or not 1 <= width <= 4096 or not 1 <= height <= 4096
+                or width * height > 4000000):
+            raise ValueError("manifest")
+        before = owner.object_identity(path)
+        if (not isinstance(before, dict) or not uuid_ok(before.get("object_id"))
+                or not isinstance(before.get("object_version"), str)
+                or before["object_version"] in ("", "pending")):
+            raise PermissionError("object identity")
+        # Owner must stream at most expected size + one byte; never read
+        # an arbitrary object fully before checking the bounded length.
+        actual = owner.read_bounded(path, size)
+        if not isinstance(actual, bytes) or len(actual) != size:
+            raise ValueError("size")
+        verified = verify_image(actual, size, digest, mime)
+        if (verified["width"], verified["height"]) != (width, height):
+            raise ValueError("dimensions")
+        if before != owner.object_identity(path):
+            raise PermissionError("object changed")
+        proofs.append(dict(before, **{key: asset[key] for key in
+            ("storage_key", "content_hash", "size_bytes", "mime_type", "width_px", "height_px")}))
+    return proofs
+
+def finish_ticket(credential, request, owner, verify_image):
+    # Request contains only room and key: body, manifest and proof always
+    # come from private persisted ticket under current caller authority.
+    if (not isinstance(credential, str) or not credential
+            or not isinstance(request, dict) or set(request) != {"room", "client_id"}
+            or not uuid_ok(request["room"]) or not isinstance(request["client_id"], str)
+            or not request["client_id"].startswith("0v:")
+            or not uuid_ok(request["client_id"][3:])):
+        raise ValueError("request")
+    room, client = request["room"], request["client_id"]
+    scope = owner.authorize(credential, room)
+    ticket = owner.read_ticket(scope, room, client)
+    if (ticket["room"] != room or ticket["client_id"] != client
+            or ticket["actor"] != scope["account"]):
+        raise PermissionError("ticket scope")
+    proof = None
+    if ticket["proof"] is None:
+        proof = verify_ticket_bytes(scope["account"], room, ticket["manifest"], owner, verify_image)
+    # Owner reauthorizes and locks ticket, atomically records proof if
+    # pending, then calls E5 canonical commit/replay in SAME transaction.
+    # If another request committed first, E5 must still verify exact receipt.
+    return owner.commit_verified(credential, room, client, proof)
+
+
+class E6TransportOwner:
+    def authorize(self,credential,room):
+        # Real local Auth verifies token before trusted DB context is set.
+        auth_user=js("/auth/v1/user",credential)["id"]
+        claims=e5_claims(credential,auth_user)
+        scope=sql("begin; "+e5_context(claims)+e5_resolve(room)+"; rollback;")
+        if not scope: raise PermissionError("scope")
+        account,session,contact=scope.split(":")
+        self.auth_user=auth_user
+        return dict(account=account,session=session,contact=contact,claims=claims)
+    def read_ticket(self,scope,room,client):
+        raw=sql("begin; "+e5_context(scope["claims"])+"select to_jsonb(t) from ci_media_private.media_0v_ticket_e5 t join ci_media_private.resolve_0v_media_admin("+q(room)+") s on t.actor=s.account_id and t.contact_id=s.contact_id and t.auth_session_id=s.auth_session_id where t.room="+q(room)+" and t.client_id="+q(client)+" and t.auth_user_id=auth.uid() and t.actor_version=(select version from ci_media_private.e5_accounts where id=s.account_id) and t.contact_version=(select version from ci_media_private.e5_accounts where id=s.contact_id) and (t.receipt is not null or t.expires_at>clock_timestamp()); rollback;")
+        if not raw: raise PermissionError("ticket")
+        return json.loads(raw)
+    def object_identity(self,path):
+        raw=sql("select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(self.auth_user))
+        if not raw: raise PermissionError("object missing")
+        return json.loads(raw)
+    def read_bounded(self,path,size):
+        return req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE,limit=size)
+    def commit_verified(self,credential,room,client,proof):
+        # One transaction: current authenticated caller -> ticket lock ->
+        # exact verified proof (if not already persisted) -> existing E5 commit.
+        scope=self.authorize(credential,room)
+        proof_sql="null::jsonb" if proof is None else q(json.dumps(proof))+"::jsonb"
+        stmt="begin; "+e5_context(scope["claims"])+" do $finish$ declare s record; t ci_media_private.media_0v_ticket_e5%rowtype; p jsonb:="+proof_sql+"; begin select * into strict s from ci_media_private.resolve_0v_media_admin("+q(room)+"); select * into strict t from ci_media_private.media_0v_ticket_e5 where actor=s.account_id and client_id="+q(client)+" for update; if p is not null then if t.proof is null then perform ci_media_private.attest_0v_media_e6("+q(room)+",t.client_id,t.body,t.manifest,p); elsif t.proof is distinct from p then raise exception 'media_proof_conflict'; end if; end if; end $finish$; select ci_media_private.commit_0v_media_e5("+q(room)+",t.client_id,t.body,t.manifest) from ci_media_private.media_0v_ticket_e5 t where t.actor="+q(scope["account"])+" and t.client_id="+q(client)+"; commit;"
+        return json.loads(sql(stmt))
+
+def e6_finish(batch,token=a2,extra=None):
+    request=dict(room=e5_room,client_id=batch[0])
+    if extra:request.update(extra)
+    return finish_ticket(token,request,E6TransportOwner(),verify_general_image)
+
 def e5_call(batch,legacy=False):
     client,body,manifest,_=batch
     fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
     args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
     return fn+"("+",".join(map(q,args))+")"
 def e5_send(batch,legacy=False):
+    if not legacy:return e6_finish(batch)
     return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
 def e5_expect(label,batch,error,change="",legacy=False):
     old=e5_counts()
@@ -1561,7 +1685,9 @@ try:
             print("LOCAL E6 UPLOAD NO TICKET DENIED",flush=True)
         e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
         e5_expect("unverified-"+str(n),batch,"media_proof_required")
-        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        e5_attest(batch,persist=n!=8); before=e5_counts(); effects=e5_effect_counts()
+        if n==8:
+            assert sql("select proof is null from ci_media_private.media_0v_ticket_e5 where client_id="+q(batch[0]))=="t"
         with ThreadPoolExecutor(max_workers=2) as ex:
             first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
         assert first==second and e5_counts()==(before[0]+1,before[1]+n)
@@ -1582,6 +1708,20 @@ try:
             e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
             e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
         print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+        if n==8:print("LOCAL E6 TRANSPORT PASS n=8 concurrent exact ACK with server verified bytes",flush=True)
+    # Real corrupt second object: no proof, message, asset or outbox may commit.
+    corrupt=e5_make(2); e5_reserve(corrupt); e5_paths.extend(m["storage_key"] for m in corrupt[2])
+    before=e5_counts(); effects=e5_effect_counts()
+    for i,(m,blob) in enumerate(zip(corrupt[2],corrupt[3])):
+        data=blob if i==0 else blob[:-1]+bytes([blob[-1]^1])
+        req("/storage/v1/object/ci-media-e5/"+m["storage_key"],a2,"POST",data,m["mime_type"])
+    for token,extra in ((a1,None),(b2,None),(a2,{"proof":[] }),(a2,None)):
+        try:e6_finish(corrupt,token,extra)
+        except (PermissionError,ValueError,AssertionError,subprocess.CalledProcessError):pass
+        else:raise AssertionError("invalid transport accepted")
+        assert e5_counts()==before and e5_effect_counts()==effects
+        assert sql("select proof is null and receipt is null from ci_media_private.media_0v_ticket_e5 where client_id="+q(corrupt[0]))=="t"
+    print("LOCAL E6 TRANSPORT DENIAL PASS AAL1 peer client-proof corrupt-second atomic",flush=True)
     raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
     e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
     before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
