@@ -1,12 +1,13 @@
 // ACTION-ONCE E2c: exact HTML, external in-memory authority, actual browser picker/F5.
 const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),{createHash}=require('node:crypto');
+const {sharedIntentFixture}=require('./shared-intent-fixture.cjs');
 const html=fs.readFileSync('index.html','utf8');
 const origin='https://1sl2tp.github.io/0v/',admin='00000000-0000-4000-8000-000000000001',contact='00000000-0000-4000-8000-000000000002',room='30000000-0000-4000-8000-000000000001',seed='40000000-0000-4000-8000-000000000001',message='50000000-0000-4000-8000-000000000001';
 const name='Khách media mẫu',caption='Caption kiểm thử phục hồi ảnh';
 const sdk='('+function(c){
  const {admin,room}=c;const callbacks=[];
  window.fixtureWake=()=>callbacks.forEach(cb=>cb({eventType:'INSERT',new:{conversation_id:room}}));
- window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin},access_token:'fixture-only'}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){callbacks.length=0},rpc:(n,a)=>window.__fixtureRPC(n,a),storage:{from(bucket){if(bucket!=='v21-media')throw Error('bucket');return {async info(key){return {data:{metadata:{eTag:'fixture-'+key}}}},async download(key){const bytes=await window.__fixtureDownload(key);return {data:new Blob([new Uint8Array(bytes)],{type:'image/png'})}}}}}})};
+ window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin},access_token:'fixture-only'}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){callbacks.length=0},rpc:(n,a)=>window.__fixtureRPC(n,a),storage:{from(bucket){if(bucket!=='v21-media')throw Error('bucket');return {async info(key){return {data:{metadata:{eTag:'fixture-'+key}}}},async download(key){try{const bytes=await window.__fixtureDownload(key);return {data:new Blob([new Uint8Array(bytes)],{type:key==='fixture/report.csv'?'text/csv':'image/png'})}}catch{return {error:{message:'fixture download failed'}}}}}}}})};
  const original=window.fetch.bind(window);window.fetch=async(input,init)=>{
   const u=new URL(typeof input==='string'?input:input.url,location.href);
   const owner=u.pathname.match(/^\/functions\/v1\/v21-media-owner-e6\/(prepare|finish)$/),upload=u.pathname.match(/^\/storage\/v1\/object\/v21-media\/(.+)$/);
@@ -16,17 +17,17 @@ const sdk='('+function(c){
   return new Response(JSON.stringify(r.payload),{status:r.status,headers:{'Content-Type':'application/json'}});
  };
 }.toString()+')('+JSON.stringify({admin,room})+');';
-function authority(){
- const state={ticket:null,stored:new Map(),ack:null,commits:0,calls:[],downloads:0,loseFinish:true};
+function authority({withFile=false}={}){
+ const state={ticket:null,stored:new Map(),ack:null,commits:0,calls:[],downloads:0,threadReads:0,fileAttempts:0,fileHold:null,loseFinish:true};
  const reply=(status,payload)=>({status,payload});
  const rpc=async(n,a)=>{
   if(n==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
   if(n==='v0_admin_read'){
    if(a.p_kind==='session')return {data:{account_id:admin,role:'admin'}};
    if(a.p_kind==='directory')return {data:{account_id:admin,contacts:[{id:contact,display_name:name,conversation_id:room,contact_group:'other',preview_text:state.ack?caption:'Tin mẫu',latest_at:state.ack?.message.created_at||'2026-11-27T00:00:00Z'}]}};
-   if(a.p_kind==='thread'&&a.p_conversation_id===room)return {data:{account_id:admin,messages:[{id:seed,conversation_id:room,sender_account_id:contact,body:'Tin mẫu',created_at:'2026-11-27T00:00:00Z'},...(state.ack?[state.ack.message]:[])]}};
+   if(a.p_kind==='thread'&&a.p_conversation_id===room){state.threadReads++;return {data:{account_id:admin,messages:[{id:seed,conversation_id:room,sender_account_id:contact,body:'Tin mẫu',created_at:'2026-11-27T00:00:00Z'},...(state.ack?[state.ack.message]:[])]}};}
   }
-  if(n==='v0_admin_media'&&a.p_conversation_id===room)return {data:{account_id:admin,assets:state.ack?.media||[]}};
+  if(n==='v0_admin_media'&&a.p_conversation_id===room)return {data:{account_id:admin,assets:[...(state.ack?.media||[]),...(withFile?[{id:'60000000-0000-4000-8000-000000000001',message_id:seed,conversation_id:room,owner_account_id:contact,kind:'file',mime_type:'text/csv',file_name:'report.csv',storage_key:'fixture/report.csv',sort_index:0,deleted_at:null}]:[])]}};
   if(n==='v0_admin_media_revisions'&&a.p_conversation_id===room)return {data:{account_id:admin,room,revisions:a.p_keys.filter(k=>state.stored.has(k)).map(path=>({path,etag:'fixture-'+path,version:''}))}};
   if(n==='v0_admin_send_text')throw Error('unexpected text writer');
   return {error:{code:'PGRST202',message:'fixture unsupported'}};
@@ -49,14 +50,14 @@ function authority(){
   if(state.loseFinish){state.loseFinish=false;return reply(503,{ok:false})}
   return reply(200,{ok:true,ack:state.ack});
  };
- const download=async key=>{assert(state.stored.has(key));state.downloads++;return [...state.stored.get(key)]};
+ const download=async key=>{if(withFile&&key==='fixture/report.csv'){const n=++state.fileAttempts;if(state.fileHold)await state.fileHold;if(n===1)throw Error('fixture retry');return [...Buffer.from('name,qty')]}assert(state.stored.has(key));state.downloads++;return [...state.stored.get(key)]};
  return {state,rpc,media,download};
 }
 (async()=>{for(const engine of [chromium,webkit]){
  const browser=await engine.launch({headless:true});const server=authority();
  try{
-  const install=async p=>{
-   await p.exposeFunction('__fixtureRPC',server.rpc);await p.exposeFunction('__fixtureMedia',server.media);await p.exposeFunction('__fixtureDownload',server.download);
+  const install=async (p,active=server)=>{
+   await p.exposeFunction('__fixtureRPC',active.rpc);await p.exposeFunction('__fixtureMedia',active.media);await p.exposeFunction('__fixtureDownload',active.download);
    await p.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
    await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
    await p.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -83,5 +84,69 @@ function authority(){
    const b=await independent.newPage();await install(b);await b.goto(origin+'?live=1');await open(b);await canonical(b);assert.equal(await b.evaluate(()=>localStorage.getItem('0v.action.text.v1')),null);assert.equal(server.state.calls.length,6);
   }finally{await independent.close()}
   console.log('ACTION-ONCE-01 E2c media '+engine.name()+' PASS: real picker 2 images, committed lost finish, F5 zero send, wrong caption blocked, exact client/asset IDs, 2 uploads total, 1 canonical row after ACK/Realtime/F5, independent read, 0 production calls');
+
+  // E3b: independent browser contexts use a test-only server intent port, which
+  // delegates the exact existing prepare/upload/finish fixture. No localStorage
+  // injection or change to production composer/SDK. Real UI renders canonical rows.
+  const sharedServer=authority({withFile:true}),target={contact,room},sessions=new Map([['A',admin],['B',admin],['X','foreign']]);
+  const manifest=files.map(f=>({sha256:createHash('sha256').update(f.buffer).digest('hex'),size:f.buffer.length,mime:f.mimeType,width:16,height:24}));
+  let entered,release;const started=new Promise(r=>entered=r),hold=new Promise(r=>release=r);
+  const intent=sharedIntentFixture({authorize:(s,t)=>t.contact===contact&&t.room===room?sessions.get(s):null,owner:async cmd=>{
+   assert.equal(cmd.kind,'media');assert.equal(cmd.actor,admin);assert.deepEqual(cmd.target,target);
+   const request={room,client_id:cmd.client_id,body:cmd.body,images:cmd.images};
+   const prep=await sharedServer.media('prepare',request);assert.equal(prep.status,200);
+   if(prep.payload.state!=='committed')for(let i=0;i<cmd.images.length;i++){
+    const up=await sharedServer.media('upload',{path:prep.payload.paths[i],bytes:[...files[i].buffer],upsert:'false'});assert.equal(up.status,200);
+   }
+   const finish=await sharedServer.media('finish',{room,client_id:cmd.client_id});
+   if(finish.status===503){entered();await hold;throw Error('lost finish ACK')}
+   assert.equal(finish.status,200);const ack=finish.payload.ack;
+   assert.equal(ack.message.deleted_at,null);
+   for(let i=0;i<cmd.images.length;i++){const a=ack.media[i],x=cmd.images[i];assert.deepEqual([a.id,a.storage_key,a.owner_account_id,a.size_bytes,a.mime_type,a.width_px,a.height_px,a.sort_index,a.deleted_at],[x.id,admin+'/'+room+'/'+x.id,admin,x.size,x.mime,x.width,x.height,i,null])}
+   const read=await sharedServer.rpc('v0_admin_read',{p_kind:'thread',p_conversation_id:room}),media=await sharedServer.rpc('v0_admin_media',{p_conversation_id:room});
+   assert.deepEqual(read.data.messages.find(m=>m.id===ack.message.id),ack.message);
+   assert.deepEqual(media.data.assets.filter(m=>m.message_id===ack.message.id),ack.media);
+   return ack;
+  }});
+  const ca=await browser.newContext({viewport:{width:390,height:844}}),cb=await browser.newContext({viewport:{width:390,height:844}});
+  try{
+   const a=await ca.newPage(),b=await cb.newPage();
+   for(const [page,s] of [[a,'A'],[b,'B']]){
+    await install(page,sharedServer);
+    await page.exposeFunction('__sharedSubmit',(id,body,images)=>intent.submit(s,id,body,images));
+   }
+   await a.exposeFunction('__sharedIssue',()=>intent.issue('A',target,'media',caption,manifest));
+   await a.exposeFunction('__sharedHandoff',(id,recipient)=>intent.handoff('A',id,recipient));
+   await a.goto(origin+'?live=1');await open(a);await b.goto(origin+'?live=1');await open(b);
+   await a.evaluate(()=>localStorage.setItem('fixture-partition','A'));assert.equal(await b.evaluate(()=>localStorage.getItem('fixture-partition')),null);
+   const id=await a.evaluate(()=>window.__sharedIssue());
+   const submit=(page,body=caption,images=manifest)=>page.evaluate(({id,body,images})=>window.__sharedSubmit(id,body,images),{id,body,images});
+   await assert.rejects(submit(b),/denied/);await assert.rejects(a.evaluate(id=>window.__sharedHandoff(id,'X'),id),/denied/);
+   await a.evaluate(id=>window.__sharedHandoff(id,'B'),id);
+   await assert.rejects(submit(b,'wrong caption'),/mismatch/);await assert.rejects(submit(b,caption,[...manifest].reverse()),/mismatch/);
+   const lost=assert.rejects(submit(a),/lost finish ACK/);
+   await Promise.race([started,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error('owner did not enter')),10000);t.unref()})]);
+   assert.equal(sharedServer.state.commits,1);assert.deepEqual(await submit(b),{status:'busy'});release();await lost;
+   const ackB=await submit(b),ackA=await submit(a);assert.deepEqual(ackA,ackB);
+   assert.equal(ackB.ack.message.client_id,id);assert.equal(sharedServer.state.commits,1);assert.deepEqual(sharedServer.state.calls,['prepare','upload','upload','finish','prepare','finish']);
+   for(const page of [a,b]){await page.evaluate(()=>fixtureWake());await canonical(page)}
+   const warmBefore=sharedServer.state.downloads;
+   for(const page of [a,b]){await page.evaluate(()=>{fixtureWake();fixtureWake()});await canonical(page)}
+   // F5 is explicit re-entry; measure bytes/downloads instead of claiming a
+   // cross-partition warm cache guarantee from this test-only identity port.
+   await b.reload();await ready(b);await canonical(b);assert.equal(sharedServer.state.calls.length,6);
+   const warmDelta=sharedServer.state.downloads-warmBefore;
+   // Hold actual file download across 20 synthetic repeat events, then retry once.
+   let releaseFile;sharedServer.state.fileHold=new Promise(r=>releaseFile=r);
+   const file=a.getByRole('button',{name:'report.csv',exact:true});await file.click();
+   await a.waitForFunction(()=>[...document.querySelectorAll('button')].some(x=>x.textContent==='report.csv'&&x.getAttribute('aria-busy')==='true'));
+   await file.evaluate(el=>{for(let i=0;i<20;i++)el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}))});
+   releaseFile();sharedServer.state.fileHold=null;
+   const retry=a.getByRole('button',{name:'Không tải được · Thử lại',exact:true});await retry.waitFor();assert.equal(sharedServer.state.fileAttempts,1);
+   await retry.click();await a.locator('a[download="report.csv"]').waitFor();assert.equal(sharedServer.state.fileAttempts,2);
+   sessions.delete('B');await assert.rejects(submit(b),/denied/);assert.equal(sharedServer.state.commits,1);
+   console.log('ACTION-ONCE-01 E3b '+engine.name()+' PASS: separate browser contexts, explicit handoff, busy/lost ACK/retry, one canonical media row, two uploads, Realtime/F5, load 20 repeats and retry, measured additional image downloads='+warmDelta+', 0 production calls');
+  }finally{release();await ca.close();await cb.close()}
+
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});

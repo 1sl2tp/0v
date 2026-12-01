@@ -48,6 +48,7 @@ const sdk='('+function(c){
   const copy=menu.getByRole('button',{name:'Sao chép',exact:true});await copy.click();await menu.getByText('Đang sao chép…',{exact:true}).waitFor();await copy.evaluate(b=>{for(let i=0;i<20;i++)b.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}))});assert.equal(await page.evaluate(()=>fixture.copyCalls),1);assert.equal(await copy.getAttribute('aria-busy'),'true');await page.evaluate(()=>fixture.releaseCopy());
   await menu.getByText('Đã sao chép nguyên văn.',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.copied),debt);
+  console.log('ACTION-ONCE-01 copy '+engine.name()+' PASS: 20 repeat events, one clipboard call, exact text');
   await menu.evaluate(d=>d.close());await menu.waitFor({state:'detached'});
   await back();await open(1);assert.equal(await draft.inputValue(),'Bản nháp riêng B');
   assert.equal(await paste(debt),true);assert.equal(await draft.inputValue(),'Bản nháp riêng B');
