@@ -1,0 +1,60 @@
+// Generate the targeted shared-admission test from the exact baseline staging
+// harness. Run only against the disposable local owner and real local Auth.
+import assert from "node:assert/strict";
+import {readFileSync,writeFileSync} from "node:fs";
+const file=process.argv[2];
+let s=readFileSync(file,"utf8");
+const replace=(a,b)=>{assert.equal(s.split(a).length,2,"baseline source anchor drift");s=s.replace(a,b)};
+replace('import {createHandler} from "./handler.node.mjs";','import {createHandler} from "./handler.node.mjs";\nimport {buildAdmissionSQL,sharedKey} from "./admission.mjs";');
+replace('client="0v:"+randomUUID();','client=sharedKey();\nassert.match(client,/^0v:[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/);');
+replace('sql("insert into public.v21_accounts(id,auth_user_id,role) values("',`const coreDef=sql("select pg_get_functiondef('v21_private.media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)'::regprocedure)");
+const ownerOid=sql("select 'public.v21_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text)'::regprocedure::oid");
+sql("begin;set local \\"0v.fixture_actual_owner\\"='1';"+buildAdmissionSQL(source)+";commit;");
+assert.equal(sql("select pg_get_functiondef('v21_private.media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)'::regprocedure)"),coreDef,"canonical writer body unchanged");
+assert.equal(sql("select 'public.v21_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text)'::regprocedure::oid"),ownerOid,"same owner object");
+sql("insert into public.v21_accounts(id,auth_user_id,role) values("`);
+replace(' const p=await run(actual.tokenA,"prepare",prep);assert.equal(p.status,200);',` // Existing v4 route remains compatible with the currently released 0v.
+ const legacy={...prep,client_id:"0v:"+randomUUID(),images:images.map(x=>({...x,id:randomUUID()}))};
+ assert.equal((await run(actual.tokenA,"prepare",legacy)).status,200);
+ assert.equal((await run(actual.tokenB,"prepare",legacy)).status,403);
+ // v8 is reserved even for callers of the legacy prepare route.
+ assert.equal((await run(actual.tokenA,"prepare",prep)).status,403);
+ assert.equal((await run(actual.tokenB,"prepare",prep)).status,403);
+ assert.equal((await run(actual.tokenB,"finish",fin)).status,403);
+ const keyWhere="actor="+q(actor)+" and client_id="+q(client);
+ const ticketCount=()=>sql("select count(*) from v21_private.media_0v_ticket_e5 where "+keyWhere);
+ const claimed=()=>sql("select claimed from v21_private.media_0v_shared_intent where "+keyWhere);
+ assert.equal(ticketCount(),"0");
+ const issue=await run(actual.tokenA,"issue",prep);assert.equal(issue.status,200);assert.equal((await issue.json()).client_id,client);
+ assert.equal((await run(actual.tokenA,"issue",prep)).status,200);
+ assert.equal((await run(actual.tokenA,"issue",{...prep,body:"changed"})).status,403);
+ assert.equal((await run(actual.tokenB,"prepare",prep)).status,403);
+ const handoff=async(target)=>{const r=await run(actual.tokenA,"handoff",{...fin,target_session:target});assert.equal(r.status,200);return (await r.json()).transferred};
+ assert.equal(await handoff(randomUUID()),false);
+ assert.equal(await handoff(B),true);assert.equal(await handoff(B),true);
+ assert.equal((await run(actual.tokenA,"prepare",prep)).status,403);
+ assert.equal((await run(actual.tokenA,"issue",prep)).status,403);
+ assert.equal((await run(actual.tokenB,"prepare",{...prep,body:"changed"})).status,403);
+ sql("update v21_private.media_0v_shared_intent set expires_at=clock_timestamp()-interval '1 second' where "+keyWhere);
+ assert.equal((await run(actual.tokenB,"prepare",prep)).status,403);assert.equal(ticketCount(),"0");
+ sql("update v21_private.media_0v_shared_intent set expires_at=clock_timestamp()+interval '15 minutes' where "+keyWhere);
+ sql("update public.v21_accounts set version=2 where id="+q(peer));
+ assert.equal((await run(actual.tokenB,"prepare",prep)).status,403);assert.equal(ticketCount(),"0");
+ sql("update public.v21_accounts set version=1 where id="+q(peer));
+ // Fault injection is test-only; atomic claim must roll back with reserve.
+ sql("create function v21_private.fixture_abort_ticket() returns trigger language plpgsql as $$ begin raise exception 'fixture_ticket_abort';end $$;create trigger fixture_abort_ticket before insert on v21_private.media_0v_ticket_e5 for each row execute function v21_private.fixture_abort_ticket()");
+ assert.equal((await run(actual.tokenB,"prepare",prep)).status,403);
+ assert.equal(claimed(),"f");assert.equal(ticketCount(),"0");
+ sql("drop trigger fixture_abort_ticket on v21_private.media_0v_ticket_e5;drop function v21_private.fixture_abort_ticket()");
+ const p=await run(actual.tokenB,"prepare",prep);assert.equal(p.status,200);
+ assert.equal(claimed(),"t");assert.equal(ticketCount(),"1");assert.equal(await handoff(B),false);
+ console.log("ACTUAL SHARED ADMISSION PASS: v4 legacy prepare retained; v8 unissued direct prepare denied; real A/B handoff, exact replay, foreign/mismatch/revision/expiry rejected, atomic claim rollback, same owner OID and canonical writer body");`);
+replace(' assert.equal((await run(actual.tokenB,"prepare",prep)).status,403);\n assert.equal((await run(actual.tokenB,"finish",fin)).status,403);\n assert.equal(counts(),"0,0,0");',' assert.equal((await run(actual.tokenA,"prepare",prep)).status,403);\n assert.equal((await run(actual.tokenA,"finish",fin)).status,403);\n assert.equal(counts(),"0,0,0");');
+replace(' assert.equal((await run(actual.tokenA,"finish",fin)).status,400);assert.equal(counts(),"0,0,0");',' assert.equal((await run(actual.tokenB,"finish",fin)).status,400);assert.equal(counts(),"0,0,0");');
+replace(' assert.equal((await run(actual.tokenA,"finish",fin)).status,503);assert.equal(counts(),"1,2,1");',' assert.equal((await run(actual.tokenB,"finish",fin)).status,503);assert.equal(counts(),"1,2,1");');
+replace(' const replay=await run(actual.tokenA,"finish",fin);',' const replay=await run(actual.tokenB,"finish",fin);');
+replace(' assert.equal((await run(actual.tokenB,"finish",fin)).status,403);\n sql("update public.v21_accounts set version=2 where id="+q(peer));\n assert.equal((await run(actual.tokenA,"finish",fin)).status,403);',' assert.equal((await run(actual.tokenA,"finish",fin)).status,403);\n sql("update public.v21_accounts set version=2 where id="+q(peer));\n assert.equal((await run(actual.tokenB,"finish",fin)).status,403);');
+replace('adminSql("delete from auth.sessions where id="+q(A));\n const revoked=await run(actual.tokenA,"finish",fin);','adminSql("delete from auth.sessions where id="+q(B));\n const revoked=await run(actual.tokenB,"finish",fin);');
+replace('original E6 handler;','candidate E6 handler;');
+replace(' assert(!v.includes("issue_intent")&&!v.includes("handoff_intent"));\n console.log("SHARED INTENT GAP CONFIRMED: existing owner lacks issue/handoff; do not enable or claim admission integration.");',' assert(v.includes("issue_intent")&&v.includes("handoff_intent"));\n assert.equal(sql("select pg_get_functiondef(\x27v21_private.media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)\x27::regprocedure)"),coreDef);\n console.log("ACTUAL OWNER ADMISSION SOURCE PASS: same owner, single original writer, real local Auth; staging only, not deployed.");');
+writeFileSync(file,s);
