@@ -81,3 +81,5 @@ jobs:
           cp fixtures/media-send/e6-handler-staging.mjs "$stage/test.mjs"
           sed -e 's|npm:pngjs@7.0.0|pngjs|' -e 's|npm:jpeg-js@0.4.4|jpeg-js|' fixtures/media-send/e6-handler-v1.mjs > "$stage/handler.node.mjs"
           node "$stage/test.mjs"
+          sed -e 's|npm:pngjs@7.0.0|pngjs|' -e 's|npm:jpeg-js@0.4.4|jpeg-js|' fixtures/media-send/e6-handler-admission-candidate.mjs > "$stage/handler.node.mjs"
+          E6_ADMISSION_CANDIDATE=1 node "$stage/test.mjs"
