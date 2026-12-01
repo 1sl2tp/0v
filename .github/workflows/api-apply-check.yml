@@ -15,15 +15,17 @@ jobs:
         with:
           node-version: '22'
       - run: node --test tests/callback-01-policy.test.mjs
+      - run: node --test tests/draft-isolation-01.test.mjs
       - run: node audit-design.cjs
       - name: Verify snapshot and version
         run: |
           node -e "const fs=require('fs'),v=require('./version.json');if(!fs.readFileSync(v.entry).equals(fs.readFileSync(v.snapshot)))process.exit(1)"
       - name: Install browser test tools
         run: |
-          sudo apt-get update
           npm install --no-save --no-package-lock playwright
           npx playwright install --with-deps chromium webkit
+      - name: Verify DRAFT-ISOLATION-01 on Chromium and WebKit
+        run: node tests/draft-isolation-01-browser.cjs
       - name: Verify CALLBACK-01 on Chromium and WebKit
         run: node tests/callback-01-browser.cjs
       - name: Verify API 1–7 on real Chromium

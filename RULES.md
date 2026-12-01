@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.303)
+## 00. Chỉ mục rule đang có hiệu lực (v13.306)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2323,3 +2323,10 @@ MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static shared
 
 ## v13.303 candidate — MEDIA-DRAFT-02 / MEDIA-SEND-01
 - Reconcile #276 e9fc84a with accepted main 86f9150 (v13.302 public verified). Preserve #343 viewer/export/zoom, release-v13.302 bytes, exact four KB regions and all existing SQL/ledger. Carry prior draft ingestion and browser traces without relaxing thresholds. Candidate is not production send; no public endpoint, grant, credential or deployment added. Exact-head 7 workflow results and native E4 pending. Prior Pages proof now v13.302. Rollback v13.302.
+
+
+### DRAFT-ISOLATION-01 — P0 candidate v13.305
+- DRAFT-ISOLATION-01: Tại writer text hiện có, kiểm tra đúng session, contact, room, epoch và nội dung; chặn nội dung ghép công nợ/báo giá hoặc bản sao tài chính khác room đã biết; yêu cầu xem lại nội dung dài/nhạy cảm. Không thêm writer, không thay đổi KB4, SQL tài chính hoặc sổ thu. Chỉ là candidate cho đến khi CI và phát hành thực tế được xác minh.
+
+### MEDIA-SEND-01 / DRAFT-ISOLATION-01 v13.306
+- v13.305 #349 public verified 77d1be7. Integrate exact text guard plus same isolation policy before media prepare/upload. Confirm exact owner/contact/room/epoch/caption and attachment selection; pending retry immutable. KB4 4/4 exact. Fresh CI required; no SQL/ledger or production change.
