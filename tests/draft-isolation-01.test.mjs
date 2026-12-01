@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const src=html.slice(html.indexOf('const DraftIsolation=(()=>{'),html.indexOf('/* INPUT-UNIFIED-01a:'));
+const make=()=>new Function(src+';return DraftIsolation')();
+const debt='Đối chiếu công nợ · ngày mẫu\nTổng đã phát sinh: 100\nCông nợ còn lại: 20';
+const notice='📢 THÔNG BÁO GIÁ DẦU ĂN\nMua từ 30 thùng\nMặt hàng mẫu: 123';
+test('P0 compound content cannot send',()=>{const p=make();assert.equal(p.inspect('b',debt+'\n'+notice).blocked,true);assert.equal(p.inspect('b',debt+'\n'+debt).blocked,true);assert.equal(p.inspect('b',notice).blocked,false);assert.equal(p.inspect('b',debt).review,true);assert.equal(p.inspect('b','Chào anh chị').review,false)});
+test('known financial copy cannot cross room; same room still requires review',()=>{const p=make();p.remember('a',debt);assert.equal(p.inspect('b',debt).blocked,true);assert.equal(p.inspect('a',debt).blocked,false);assert.equal(p.inspect('a',debt).review,true);p.clear();assert.equal(p.inspect('b',debt).blocked,false)});
+test('async clipboard from revoked session is ignored',()=>{const p=make(),stamp=p.stamp();p.clear();p.remember('a',debt,stamp);assert.equal(p.inspect('b',debt).foreign,false)});
+test('approval binds owner, contact, room, route, exact body',()=>{const p=make(),owner={},ticket=p.bind(owner,'a','r',1,debt);assert.equal(p.matches(ticket,owner,'a','r',1,debt),true);for(const x of [[{},'a','r',1,debt],[owner,'b','r',1,debt],[owner,'a','s',1,debt],[owner,'a','r',2,debt],[owner,'a','r',1,debt+'x']])assert.equal(p.matches(ticket,...x),false)});
+test('long unknown clipboard requires review; unrelated normal text does not',()=>{const p=make();assert.equal(p.inspect('r','x'.repeat(5191)).review,true);assert.equal(p.inspect('r','Giá tốt cho khách').blocked,false)});
+test('guard occurs before sole existing text writer',()=>{const start=html.indexOf(' async function sendText(approval=null)'),end=html.indexOf(' async function signout()',start),s=html.slice(start,end);assert.ok(s.indexOf('if(isolation.blocked)')<s.indexOf("rpc('v0_admin_send_text'"));assert.ok(s.includes('DraftIsolation.matches(approval'));assert.ok(!s.includes('taphoa_chat_notify_customer'));assert.ok(html.includes("draftOwner={session:scope,contact:row.id}"));});

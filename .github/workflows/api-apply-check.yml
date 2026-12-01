@@ -15,6 +15,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --test tests/callback-01-policy.test.mjs
+      - run: node --test tests/draft-isolation-01.test.mjs
       - run: node audit-design.cjs
       - name: Verify snapshot and version
         run: |
@@ -23,6 +24,8 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright
           npx playwright install --with-deps chromium webkit
+      - name: Verify DRAFT-ISOLATION-01 on Chromium and WebKit
+        run: node tests/draft-isolation-01-browser.cjs
       - name: Verify CALLBACK-01 on Chromium and WebKit
         run: node tests/callback-01-browser.cjs
       - name: Verify API 1–7 on real Chromium

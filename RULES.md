@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.304)
+## 00. Chỉ mục rule đang có hiệu lực (v13.307)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2270,3 +2270,10 @@ PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46
 
 ### UI-DESIGN-SYSTEM-01 — runtime candidate v13.304 (after MEDIA-SEND v13.303)
 - User reference image: monochrome active pill and neutral layered surface. Existing Surface owner: use neutral gradient already verified by #345 swatches for Top/composer/jump/popup, dark opaque gradient + white text only for selected primary directory pill; restore semantic paper/ink for increased contrast/reduced transparency/forced colors. Existing shape, padding, radius, contact row, message A/B palette, keyboard and scroll geometry unchanged: #347 a6443a4 both workflows success, 64 states, 108 unknown targets (32 observed, 76 unresolved), zero sampled below threshold; not evidence of global failure. Do not increase blur or shadow; prior GLASS-05/06 performance budget remains. Add neutral room comparison, preserve all thresholds and verify active ink. KB4 exact versus main; no production SQL/ledger/media writer change. Candidate version reserved after P0 v13.303; no merge/release until P0 publication and rebase, full exact-head CI, device gate as applicable.
+
+
+### DRAFT-ISOLATION-01 — P0 candidate v13.305
+- DRAFT-ISOLATION-01: Tại writer text hiện có, kiểm tra đúng session, contact, room, epoch và nội dung; chặn nội dung ghép công nợ/báo giá hoặc bản sao tài chính khác room đã biết; yêu cầu xem lại nội dung dài/nhạy cảm. Không thêm writer, không thay đổi KB4, SQL tài chính hoặc sổ thu. Chỉ là candidate cho đến khi CI và phát hành thực tế được xác minh.
+
+### UI-DESIGN-SYSTEM-01 v13.307
+- v13.305 #349 public verified; synchronize exact text isolation and tests on main 77d1be7. Reserve v13.307 after MEDIA-SEND v13.306; must integrate that release and its caption guard before publication. Fresh CI required; no SQL/ledger or production change.
