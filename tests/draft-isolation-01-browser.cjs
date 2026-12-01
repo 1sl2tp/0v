@@ -26,7 +26,7 @@ const sdk='('+function(c){
 (async()=>{for(const engine of [chromium,webkit]){
  const browser=await engine.launch({headless:true});
  try{
-  const page=await browser.newPage({viewport:{width:390,height:844}});
+  const context=await browser.newContext({viewport:{width:390,height:844}});const page=await context.newPage();
   const install=async p=>{await p.route('**/*',r=>r.abort());await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));await p.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}))};await install(page);
   await page.goto('https://1sl2tp.github.io/0v/?live=1');
   const draft=page.locator('#draft'),send=page.getByRole('button',{name:'Gửi tin nhắn',exact:true});
@@ -95,7 +95,8 @@ const sdk='('+function(c){
   await draft.fill(f5Body);await submit();await page.waitForFunction(()=>window.fixture.sends.length===1&&document.querySelector('#composer .send')?.getAttribute('aria-busy')!=='true');
   assert.deepEqual((await calls())[0],f5Attempt);assert.equal(await page.evaluate(()=>fixture.commits),3);
   await page.waitForFunction(body=>[...document.querySelectorAll('[data-live-message-id]')].filter(e=>e.textContent.includes(body)).length===1,f5Body);
-  const other=await page.context().newPage();try{
+  console.log('ACTION-ONCE-01 F5 '+engine.name()+' PASS: exact key, zero automatic send, one canonical bubble');
+  const other=await context.newPage();try{
    await install(other);await other.goto('https://1sl2tp.github.io/0v/?live=1');
    await other.locator('#contacts').getByText(names[0],{exact:true}).click();
    await other.waitForFunction(room=>document.querySelector('#app')?.dataset.screen==='chat'&&document.querySelector('#messages')?.dataset.liveRoom===room&&!document.querySelector('#composer')?.inert,rooms[0]);

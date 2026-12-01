@@ -1204,7 +1204,9 @@ const ActionController=(()=>{
  // A short global metadata transaction is separate from the per-contact network lease.
  const journalName='0v.action.text.v1',maxRecords=256,recentMs=5000;
  const hex=/^[a-f0-9]{64}$/,commandKey=/^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
- const recordOK=r=>r&&typeof r==='object'&&commandKey.test(r.key)&&typeof r.salt==='string'&&r.salt.length===36&&hex.test(r.fingerprint)&&Number.isFinite(r.at)&&r.at>0&&(r.ackAt===null||(Number.isFinite(r.ackAt)&&r.ackAt>=r.at));
+ const assetId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+ const assetIdsOK=ids=>Array.isArray(ids)&&ids.length>=1&&ids.length<=8&&ids.every(id=>typeof id==='string'&&assetId.test(id))&&new Set(ids).size===ids.length;
+ const recordOK=r=>r&&typeof r==='object'&&commandKey.test(r.key)&&typeof r.salt==='string'&&r.salt.length===36&&hex.test(r.fingerprint)&&Number.isFinite(r.at)&&r.at>0&&(r.ackAt===null||(Number.isFinite(r.ackAt)&&r.ackAt>=r.at))&&(r.assetIds===undefined||assetIdsOK(r.assetIds));
  function readJournal(storage){
   const raw=storage.getItem(journalName);if(raw===null)return {};
   const records=JSON.parse(raw);
@@ -1214,12 +1216,21 @@ const ActionController=(()=>{
  const env=()=>({storage:globalThis.localStorage,locks:globalThis.navigator?.locks,crypto:globalThis.crypto,now:Date.now});
  async function digest(crypto,value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),v=>v.toString(16).padStart(2,'0')).join('')}
  async function scopeKey(e,account,contact){return digest(e.crypto,JSON.stringify(['0v-text-v1',account,contact]))}
- async function textPending(account,contact,e=env()){
-  if(!e.storage||!e.crypto?.subtle)return false;
-  const k=await scopeKey(e,account,contact);
-  return readJournal(e.storage)[k]?.ackAt===null;
+ async function pendingKind(account,contact,e=env()){
+  if(!e.storage||!e.crypto?.subtle)return null;
+  const k=await scopeKey(e,account,contact),r=readJournal(e.storage)[k];
+  return r?.ackAt===null?(r.assetIds?'media':'text'):null;
  }
- async function runText({account,contact,body,priorKey=null,priorAt=null,valid,sessionValid},execute,e=env()){
+ async function textPending(account,contact,e=env()){return (await pendingKind(account,contact,e))==='text'}
+ async function runMedia({account,contact,room,body,images,priorKey=null,priorAt=null,valid,sessionValid},execute,e=env()){
+  if(!Array.isArray(images)||images.length<1||images.length>8||!images.every(x=>x&&hex.test(x.sha256)&&Number.isSafeInteger(x.size)&&x.size>0&&['image/png','image/jpeg'].includes(x.mime)&&Number.isInteger(x.width)&&Number.isInteger(x.height)&&x.width>0&&x.height>0))throw Error('invalid_media_manifest');
+  // Only this salted digest and random asset IDs reach the metadata journal.
+  // No caption, per-image hash, image bytes, storage path or recipient name is persisted.
+  const payload=JSON.stringify(['media-v1',room,body,images.map(x=>[x.sha256,x.size,x.mime,x.width,x.height])]);
+  return runText({account,contact,body:payload,assetCount:images.length,priorKey,priorAt,valid,sessionValid},execute,e);
+ }
+ async function runText({account,contact,body,assetCount=0,priorKey=null,priorAt=null,valid,sessionValid},execute,e=env()){
+  if(!Number.isInteger(assetCount)||assetCount<0||assetCount>8)throw Error('invalid_asset_count');
   if(!e.storage||!e.locks?.request||!e.crypto?.subtle||!e.crypto?.randomUUID)return 'unavailable';
   if(!valid())return 'stale';
   const k=await scopeKey(e,account,contact);
@@ -1232,19 +1243,19 @@ const ActionController=(()=>{
     const records=readJournal(e.storage),old=records[k],salt=old?.salt||e.crypto.randomUUID();
     const fingerprint=await digest(e.crypto,JSON.stringify([salt,body]));
     if(!valid())return {status:'stale'};
-    const now=e.now();
+    const now=e.now(),same=!!old&&old.fingerprint===fingerprint&&(old.assetIds?.length||0)===assetCount;
     if(old&&old.ackAt===null){
-     if(old.fingerprint!==fingerprint||(priorKey&&priorKey!==old.key))return {status:'conflict'};
+     if(!same||(priorKey&&priorKey!==old.key))return {status:'conflict'};
      return {command:old};
     }
     if(old&&priorKey&&priorKey!==old.key)return {status:'conflict'};
-    if(old&&old.fingerprint===fingerprint&&priorKey===old.key)return {command:old};
+    if(same&&priorKey===old.key)return {command:old};
     if(old&&priorKey)return {status:'conflict'};
-    if(old&&old.fingerprint===fingerprint&&now-old.ackAt<recentMs)return {status:'recent'};
+    if(same&&now-old.ackAt<recentMs)return {status:'recent'};
     // Only confirmed, aged records are evicted. Unknown commits are never expired into new IDs.
     for(const [id,r] of Object.entries(records))if(id!==k&&r.ackAt!==null&&now-r.ackAt>=recentMs)delete records[id];
     if(!old&&Object.keys(records).length>=maxRecords)return {status:'full'};
-    const command={key:priorKey||'0v:'+e.crypto.randomUUID(),salt,fingerprint,at:priorAt||now,ackAt:null};
+    const command={key:priorKey||'0v:'+e.crypto.randomUUID(),salt,fingerprint,at:priorAt||now,ackAt:null,...(assetCount?{assetIds:Array.from({length:assetCount},()=>e.crypto.randomUUID())}:{})};
     if(!recordOK(command))throw Error('action_journal_invalid_command');
     records[k]=command;e.storage.setItem(journalName,JSON.stringify(records));
     return {command};
@@ -1262,7 +1273,7 @@ const ActionController=(()=>{
    return 'executed';
   });
  }
- return Object.freeze({claim,busy,release,runText,textPending});
+ return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind});
 })();
 const MediaController={
  // C1 planner: deterministic, geometry-only. DOM projection remains separately gated.
@@ -1457,7 +1468,18 @@ image({src,width,height,alt='',lazy=true}){const img=make('img');img.alt=alt;img
   const pageLabel=Typography.create({role:'caption',text:(index+1)+' / '+sources.length});
   const exportStatus=Typography.create({role:'caption',text:'Đang chuẩn bị ảnh…'});exportStatus.setAttribute('aria-live','polite');exportStatus.dataset.mediaExportStatus='true';
   let exportFile=null,exportEpoch=0,exportAbort=null;
-  const save=Button.create({text:'Lưu ảnh',icon:'save',disabled:true,onClick:()=>{if(!exportFile||disposed)return;const url=URL.createObjectURL(exportFile),a=document.createElement('a');a.href=url;a.download=exportFile.name;document.body.append(a);try{a.click();exportStatus.textContent='Đã yêu cầu lưu ảnh.'}catch{exportStatus.textContent='Không thể lưu ảnh.'}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}}});
+  const save=Button.create({text:'Lưu ảnh',icon:'save',disabled:true,onClick:()=>{
+   if(!exportFile||disposed)return;
+   const lease=ActionController.claim(save,'native-save');if(!lease)return;
+   const file=exportFile;save.disabled=true;save.setAttribute('aria-busy','true');
+   let url=null,a=null;
+   try{url=URL.createObjectURL(file);a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();exportStatus.textContent='Đã yêu cầu lưu ảnh.'}
+   catch{exportStatus.textContent='Không thể lưu ảnh.'}
+   finally{a?.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),30000);
+    // Native download has no reliable completion ACK: suppress repeated handoff,
+    // do not claim that the file has been saved. Allow deliberate retry after 1s.
+    setTimeout(()=>{ActionController.release(lease);if(!disposed){save.removeAttribute('aria-busy');save.disabled=!exportFile}},1000)}
+  }});
   const shareSupported=file=>{try{return !!file&&typeof navigator.share==='function'&&(!navigator.canShare||navigator.canShare({files:[file]}))}catch{return false}};
   const share=Button.create({text:'Chia sẻ',icon:'share',disabled:true,onClick:()=>{
    if(!exportFile||disposed||!shareSupported(exportFile))return;
@@ -1467,7 +1489,7 @@ image({src,width,height,alt='',lazy=true}){const img=make('img');img.alt=alt;img
    try{Promise.resolve(navigator.share({files:[file]})).then(()=>{if(!disposed&&epoch===exportEpoch)exportStatus.textContent='Đã hoàn tất bảng chia sẻ.'},e=>{if(!disposed&&epoch===exportEpoch)exportStatus.textContent=e?.name==='AbortError'?'Đã hủy chia sẻ.':'Không thể chia sẻ ảnh. Hãy dùng Lưu ảnh.'}).finally(settle)}
    catch{if(!disposed&&epoch===exportEpoch)exportStatus.textContent='Không thể chia sẻ ảnh. Hãy dùng Lưu ảnh.';settle()}
   }});
-  function prepareExport(){const epoch=++exportEpoch;exportAbort?.abort();exportAbort=new AbortController();exportFile=null;save.disabled=share.disabled=true;exportStatus.textContent='Đang chuẩn bị ảnh…';controller.viewerExport(source,exportAbort.signal).then(file=>{if(disposed||epoch!==exportEpoch)return;exportFile=file;save.disabled=false;let canShare=false;try{canShare=typeof navigator.share==='function'&&(!navigator.canShare||navigator.canShare({files:[file]}))}catch{}share.disabled=!canShare||ActionController.busy(share,'native-share');exportStatus.textContent=canShare?'':'Thiết bị không hỗ trợ chia sẻ tệp.'},()=>{if(!disposed&&epoch===exportEpoch)exportStatus.textContent='Không thể lấy tệp ảnh để lưu hoặc chia sẻ.'})}
+  function prepareExport(){const epoch=++exportEpoch;exportAbort?.abort();exportAbort=new AbortController();exportFile=null;save.disabled=share.disabled=true;exportStatus.textContent='Đang chuẩn bị ảnh…';controller.viewerExport(source,exportAbort.signal).then(file=>{if(disposed||epoch!==exportEpoch)return;exportFile=file;save.disabled=ActionController.busy(save,'native-save');let canShare=false;try{canShare=typeof navigator.share==='function'&&(!navigator.canShare||navigator.canShare({files:[file]}))}catch{}share.disabled=!canShare||ActionController.busy(share,'native-share');exportStatus.textContent=canShare?'':'Thiết bị không hỗ trợ chia sẻ tệp.'},()=>{if(!disposed&&epoch===exportEpoch)exportStatus.textContent='Không thể lấy tệp ảnh để lưu hoặc chia sẻ.'})}
   function go(delta){const next=index+delta;if(next<0||next>=sources.length)return;index=next;source=sources[index];angle=0;pointers.clear();rebase();full.width=source.naturalWidth||source.width;full.height=source.naturalHeight||source.height;full.alt=source.alt;full.src=source.currentSrc||source.src;reset();pageLabel.textContent=(index+1)+' / '+sources.length;prev.disabled=index===0;nextButton.disabled=index===sources.length-1;stage.dataset.mediaIndex=String(index);prepareExport()}
   const prev=Button.create({text:'‹',label:'Ảnh trước',onClick:()=>go(-1)}),nextButton=Button.create({text:'›',label:'Ảnh tiếp',onClick:()=>go(1)});prev.disabled=index===0;nextButton.disabled=index===sources.length-1;stage.dataset.mediaIndex=String(index);
   stage.dataset.mediaCount=String(sources.length);
@@ -3873,7 +3895,7 @@ function mountLiveChat(root){
   if(typeof client.channel==='function'){try{liveChannel=client.channel('0v-live-wake-'+owner.accountId).on('postgres_changes',{event:'*',schema:'public',table:'v21_messages'},()=>wakeLiveSync(owner)).subscribe()}catch{}}
  }
  const resetLiveReadVisibility=()=>{liveReadSeen.clear();liveReadContextKey='';liveReadLastAttempt=null;liveReadTail=null};const resumeLive=()=>{if(document.hidden)return;ScrollController.scheduleProjection();ScrollController.scheduleImagePaint();if(liveSyncOwner){wakeLiveSync(liveSyncOwner,0);schedulePrewarm(liveSyncOwner)}};window.addEventListener('blur',resetLiveReadVisibility);document.addEventListener('visibilitychange',()=>{resetLiveReadVisibility();resumeLive()});window.addEventListener('pageshow',e=>{if(e.persisted){resetLiveReadVisibility();resumeLive()}});window.addEventListener('online',()=>{if(liveSyncOwner)wakeLiveSync(liveSyncOwner,0)});
- async function openThread(row,restore=null,reason=restore?'restore':'contact'){if(!reader)return;const mobile=matchMedia('(max-width:767px)').matches;if(mobile&&reason==='contact'){if(selected===row.id&&root.dataset.screen==='chat'&&navigationPending)return;if(root.dataset.screen==='contacts'&&list.clientHeight)directoryPosition=ScrollController.captureDirectoryPosition(list);if(scrolls[row.id])reason='return'}const owner=scope,cached=getLiveSnapshot(owner,row.conversationId);if(reason==='contact'||reason==='return')cacheMetrics.prewarmOpen={textReady:!!cached&&!LiveChatSnapshotPolicy.needsRefresh(cached,row.latestAt),...prewarmReady(cached,owner)};const retained=!!cached&&!navigationPending&&selected===row.id&&thread.dataset.liveRoom===String(row.conversationId||'')&&!!thread.querySelector('[data-live-message-id]'),n=retained?choice:++choice;if(selected&&selected!==row.id){saveView();if(draftOwner?.session===scope&&draftOwner.contact===selected)drafts.set(selected,draft.value)}if(retained)snapshotRead++;else clearMedia();const same=selected===row.id&&root.dataset.screen==='chat';selected=row.id;active=row.id;draftOwner={session:scope,contact:row.id};pendingLatest[row.id]=0;draft.value=drafts.get(row.id)||'';composer.hidden=false;updateComposer();setSendStatus(mediaDraftStatus(selected));if(!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length){void ActionController.textPending(owner.accountId,row.id).then(has=>{if(has&&scope===owner&&selected===row.id&&choice===n&&!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length)setSendStatus('Lệnh gửi trước chưa xác nhận. Dán lại đúng nội dung để kiểm tra/gửi lại; không tự gửi.')}).catch(()=>{})}renderDirectory();title.textContent=row.name;Avatar.update($live('#currentAvatar'),{text:Avatar.initials(row.name),name:row.name,src:Avatar.publicSource(row.avatarPath,endpoint)});$live('#currentRole').textContent=roleGroup(row.group,row.role)||'Hội thoại';const position=Main.threadPosition(reason,restore?{top:restore.scroll,pinned:restore.bottom,reading:restore.reading}:scrolls[row.id]);const nav=reason==='send'&&same?{epoch:navigationEpoch}:navigateLive('chat',true);scrolls[row.id]=position;thread.dataset.liveRoom=String(row.conversationId||'');if(cached){if(!retained){thread.replaceChildren();renderLiveSnapshot(cached,row,owner,n);}if(!root.hidden&&nav?.epoch===navigationEpoch&&root.dataset.screen==='chat'&&navigationPending)await Main.finishNavigation(nav.epoch,position,saveView)}else {thread.replaceChildren();if(pending.get(row.id)?.message)renderLiveSnapshot({room:row.conversationId,msgs:[],assets:[],mediaKnown:false},row,owner,n);}
+ async function openThread(row,restore=null,reason=restore?'restore':'contact'){if(!reader)return;const mobile=matchMedia('(max-width:767px)').matches;if(mobile&&reason==='contact'){if(selected===row.id&&root.dataset.screen==='chat'&&navigationPending)return;if(root.dataset.screen==='contacts'&&list.clientHeight)directoryPosition=ScrollController.captureDirectoryPosition(list);if(scrolls[row.id])reason='return'}const owner=scope,cached=getLiveSnapshot(owner,row.conversationId);if(reason==='contact'||reason==='return')cacheMetrics.prewarmOpen={textReady:!!cached&&!LiveChatSnapshotPolicy.needsRefresh(cached,row.latestAt),...prewarmReady(cached,owner)};const retained=!!cached&&!navigationPending&&selected===row.id&&thread.dataset.liveRoom===String(row.conversationId||'')&&!!thread.querySelector('[data-live-message-id]'),n=retained?choice:++choice;if(selected&&selected!==row.id){saveView();if(draftOwner?.session===scope&&draftOwner.contact===selected)drafts.set(selected,draft.value)}if(retained)snapshotRead++;else clearMedia();const same=selected===row.id&&root.dataset.screen==='chat';selected=row.id;active=row.id;draftOwner={session:scope,contact:row.id};pendingLatest[row.id]=0;draft.value=drafts.get(row.id)||'';composer.hidden=false;updateComposer();setSendStatus(mediaDraftStatus(selected));if(!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length){void ActionController.pendingKind(owner.accountId,row.id).then(kind=>{if(kind&&scope===owner&&selected===row.id&&choice===n&&!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length)setSendStatus(kind==='media'?'Lệnh gửi ảnh trước chưa xác nhận. Chọn lại đúng ảnh, thứ tự và caption để thử lại; không tự gửi.':'Lệnh gửi trước chưa xác nhận. Dán lại đúng nội dung để kiểm tra/gửi lại; không tự gửi.')}).catch(()=>{})}renderDirectory();title.textContent=row.name;Avatar.update($live('#currentAvatar'),{text:Avatar.initials(row.name),name:row.name,src:Avatar.publicSource(row.avatarPath,endpoint)});$live('#currentRole').textContent=roleGroup(row.group,row.role)||'Hội thoại';const position=Main.threadPosition(reason,restore?{top:restore.scroll,pinned:restore.bottom,reading:restore.reading}:scrolls[row.id]);const nav=reason==='send'&&same?{epoch:navigationEpoch}:navigateLive('chat',true);scrolls[row.id]=position;thread.dataset.liveRoom=String(row.conversationId||'');if(cached){if(!retained){thread.replaceChildren();renderLiveSnapshot(cached,row,owner,n);}if(!root.hidden&&nav?.epoch===navigationEpoch&&root.dataset.screen==='chat'&&navigationPending)await Main.finishNavigation(nav.epoch,position,saveView)}else {thread.replaceChildren();if(pending.get(row.id)?.message)renderLiveSnapshot({room:row.conversationId,msgs:[],assets:[],mediaKnown:false},row,owner,n);}
  try{if(scope!==owner||choice!==n||nav?.epoch!==navigationEpoch)return;const snapshot=await fetchLiveSnapshot(row,owner,n);if(!snapshot||nav?.epoch!==navigationEpoch)return;renderLiveSnapshot(snapshot,row,owner,n,{preserve:!navigationPending});if(!cached&&!root.hidden&&nav?.epoch===navigationEpoch&&root.dataset.screen==='chat'&&navigationPending)await Main.finishNavigation(nav.epoch,position,saveView);else if(nav?.epoch===navigationEpoch&&!restoring&&!navigationPending)draftForm.inert=false}catch(error){if(scope===owner&&choice===n&&nav?.epoch===navigationEpoch){navigationPending=false;draftForm.inert=false;if(!cached)thread.replaceChildren(text('caption','Không đọc được hội thoại. Chọn lại danh bạ.','p'));if(restoring&&!cached&&root.hidden)throw error}}finally{if(scope===owner&&choice===n&&liveSyncDirty)wakeLiveSync(owner)}
  }
  // CACHE-04d: one lease set per live image group, retained by connected DOM or active viewer.
@@ -4032,18 +4054,25 @@ function mountLiveChat(root){
     d.addEventListener('close',()=>{if(scope===owner&&selected===id&&DraftIsolation.matches(ticket,scope,selected,rows.find(r=>r.id===selected)?.conversationId,navigationEpoch,Input.commitMessage(draft.value).text)&&selection===JSON.stringify([mediaPending.get(id)?.client_id||null,DraftMedia.list(id).map(x=>x.key)]))void sendOwnerMedia({ticket,selection})},{once:true});Popup.close(d)
    }}]});return
   }
+  const route=navigationEpoch,lease=ActionController.claim(owner,'media:'+id);
+  if(!lease)return;
   sending=true;updateComposer();setSendStatus('Đang gửi ảnh…');
-  const current=()=>scope===owner&&rows.some(r=>r.id===id&&r.conversationId===room);
+  const current=()=>scope===owner&&owner.approved&&rows.some(r=>r.id===id&&r.conversationId===room);
+  const valid=()=>current()&&selected===id&&active===id&&draftOwner?.session===owner&&draftOwner.contact===id&&root.dataset.screen==='chat'&&!navigationPending&&route===navigationEpoch&&Input.commitMessage(draft.value).text===body&&!DraftMedia.pending(id)&&JSON.stringify(DraftMedia.list(id).map(x=>x.key))===JSON.stringify(items.map(x=>x.key));
   let confirmed=false;
   try{
+   const images=prior?prior.images:[];
+   if(!prior)for(const item of items){
+    const bytes=await item.blob.arrayBuffer(),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+    images.push({sha256:digest,size:bytes.byteLength,mime:item.mime,width:item.width,height:item.height});
+   }
+   if(!valid())return;
+   const outcome=await ActionController.runMedia({account:owner.accountId,contact:id,room,body,images,priorKey:prior?.client_id||null,priorAt:prior?.at||null,valid,sessionValid:current},async(command,acknowledge)=>{
    let batch=prior;
+   if(batch&&JSON.stringify(batch.images.map(x=>x.id))!==JSON.stringify(command.assetIds))throw Error('media_journal_conflict');
    if(!batch){
-    const images=[];for(const item of items){
-     const bytes=await item.blob.arrayBuffer(),digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
-     images.push({id:crypto.randomUUID(),sha256:digest,size:bytes.byteLength,mime:item.mime,width:item.width,height:item.height});
-    }
-    if(!current())throw Error('media_scope');
-    batch={client_id:'0v:'+crypto.randomUUID(),room,body,items:[...items],images,paths:null,uploaded:new Set()};mediaPending.set(id,batch);
+    const manifest=images.map((x,i)=>({id:command.assetIds[i],sha256:x.sha256,size:x.size,mime:x.mime,width:x.width,height:x.height}));
+    batch={client_id:command.key,at:command.at,room,body,items:[...items],images:manifest,paths:null,uploaded:new Set()};mediaPending.set(id,batch);
    }
    if(!batch.paths){
     const ticket=await mediaRequest(owner,contact,batch,'prepare',{room,client_id:batch.client_id,body:batch.body,images:batch.images});
@@ -4058,6 +4087,7 @@ function mountLiveChat(root){
    }
    const result=await mediaRequest(owner,contact,batch,'finish',{room,client_id:batch.client_id}),ack=result.ack,m=ack?.message;
    if(!current()||!ThreadBillAutoPolicy.uuid(m?.id)||m.conversation_id!==room||m.sender_account_id!==owner.accountId||m.client_id!==batch.client_id||m.body!==batch.body||!Array.isArray(ack.media)||ack.media.length!==batch.images.length||!ack.media.every((a,i)=>{const x=batch.images[i];return a.id===x.id&&a.message_id===m.id&&a.conversation_id===room&&a.owner_account_id===owner.accountId&&a.storage_key===batch.paths[i]&&a.kind==='image'&&a.content_hash===x.sha256&&Number(a.size_bytes)===x.size&&a.mime_type===x.mime&&a.width_px===x.width&&a.height_px===x.height&&a.sort_index===i&&!a.deleted_at}))throw Error('media_ack');
+   await acknowledge();if(!current())return;
    confirmed=true;mediaPending.delete(id);
    for(const item of batch.items)DraftMedia.remove(id,item.key);
    if(selected===id&&draftOwner?.session===owner&&draftOwner.contact===id&&Input.commitMessage(draft.value).text===batch.body){draft.value='';drafts.delete(id)}
@@ -4068,8 +4098,13 @@ function mountLiveChat(root){
     const fresh=rows.find(r=>r.id===id),n=choice,s=await fetchLiveSnapshot(fresh,owner,n);
     if(s&&scope===owner&&choice===n)renderLiveSnapshot(s,fresh,owner,n,{preserve:true});
    }
+   });
+   if(current()&&selected===id&&outcome!=='executed'&&outcome!=='stale'){
+    const messages={busy:'Lệnh gửi đang được xử lý ở phiên khác. Không gửi thêm.',recent:'Ảnh và caption giống vừa được xác nhận. Không gửi trùng; nếu muốn gửi lại, thử sau 5 giây.',conflict:'Lệnh gửi trước chưa xác nhận. Khôi phục đúng nội dung và ảnh trước khi thử lại.',full:'Có nhiều lệnh chưa xác nhận. Cần đối chiếu trước khi gửi.',unavailable:'Thiết bị chưa hỗ trợ khóa lệnh an toàn. Chưa gửi ảnh.'};
+    setSendStatus(messages[outcome]||'Chưa thể khóa lệnh gửi ảnh an toàn.');
+   }else if(current()&&selected===id&&outcome==='stale')setSendStatus(mediaDraftStatus(id));
   }catch{if(current()&&selected===id)setSendStatus(confirmed?'Đã gửi ảnh. Đang đồng bộ tin nhắn.':'Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.')}
-  finally{if(scope===owner){sending=false;updateComposer();if(liveSyncDirty||confirmed)wakeLiveSync(owner)}}
+  finally{ActionController.release(lease);if(scope===owner){sending=false;updateComposer();if(liveSyncDirty||confirmed)wakeLiveSync(owner)}}
  }
  async function signout(){eraseBillProgress();try{QuickMessageAPI.forget(sessionStorage)}catch{}const k=viewKey();if(k)try{sessionStorage.removeItem(k)}catch{}clear();try{const result=await client?.auth.signOut({scope:'local'});if(result?.error)throw result.error;show('guest');status.textContent='Đã đăng xuất.'}catch{bootStatus.textContent='Chưa xác nhận đăng xuất. Thử lại.';retryBoot.hidden=false}}
  login.addEventListener('submit',e=>{e.preventDefault();void connect(true)});

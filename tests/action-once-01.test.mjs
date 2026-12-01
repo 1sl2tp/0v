@@ -67,3 +67,21 @@ test('two concurrent contexts: nonqueuing contact lease, other contact independe
  await assert.rejects(ActionController.runText(revoke,async(r,ack)=>ack(),f.env));
  assert.equal(await ActionController.textPending(revoke.account,revoke.contact,f.env),true);
 });
+
+test('shared text/media journal, ordered manifest, stable batch and random asset IDs after reload',async()=>{
+ const f=journalFixture(),images=[{sha256:'a'.repeat(64),size:10,mime:'image/png',width:10,height:10},{sha256:'b'.repeat(64),size:12,mime:'image/jpeg',width:20,height:10}],p={...command(),room:'fixture-room',images};
+ let first;
+ await assert.rejects(ActionController.runMedia(p,async r=>{first=r;throw Error('lost finish ACK')},f.env));
+ assert.equal(await ActionController.pendingKind(p.account,p.contact,f.env),'media');
+ assert.equal(await ActionController.runText(command(),()=>assert.fail('text bypassed uncertain batch'),f.env),'conflict');
+ assert.equal(await ActionController.runMedia({...p,images:[...images].reverse()},()=>assert.fail('wrong order accepted'),f.env),'conflict');
+ assert.equal(await ActionController.runMedia({...p,room:'other'},()=>assert.fail('room mismatch accepted'),f.env),'conflict');
+ assert.equal(await ActionController.runMedia({...p,body:'changed'},()=>assert.fail('caption mismatch accepted'),f.env),'conflict');
+ const reloaded=new Function(slice('const ActionController=(()=>{','const MediaController={')+';return ActionController')();
+ await reloaded.runMedia(p,async(r,ack)=>{assert.equal(r.key,first.key);assert.deepEqual(r.assetIds,first.assetIds);await ack()},f.env);
+ assert.equal(await reloaded.pendingKind(p.account,p.contact,f.env),null);
+ assert.equal(await reloaded.runMedia(p,()=>assert.fail('recent duplicate'),f.env),'recent');
+ const raw=[...f.data.values()][0];for(const privateValue of [p.room,p.account,p.contact,p.body,images[0].sha256,images[1].sha256])assert(!raw.includes(privateValue));
+ f.advance(5001);
+ await reloaded.runMedia(p,async(r,ack)=>{assert.notEqual(r.key,first.key);assert(!r.assetIds.some(id=>first.assetIds.includes(id)));await ack()},f.env);
+});

@@ -17,3 +17,8 @@ Source inventory at E2a: index.html has 20 direct click listener occurrences, 21
 | Account / MFA / refresh / F5 | getClient, connect, clear, ReleaseUpdater | scope revocation, no stale completion or automatic send | E2a text only; media and independent partition pending |
 | Demo/test labs and diagnostics | existing fixture controllers | isolate fixture, no production write | lexical inventory only |
 Release blocked until actual complete UI action map and required regressions, same-intent recovery for media, storage loss/corruption, separate device strategy and native proof. No change to financial SQL or receipt owner.
+
+## E2b update (candidate, not accepted)
+- Text/media share scope lock + journal; media saves random command/asset IDs, not payload. After refresh reselect exact ordered images and caption. Tests exercise simulated runtime reset and concurrency; native browser media F5 and independent device remain open.
+- Viewer native save uses 1s handoff guard; actual file completion unknown, deliberate retry allowed. Share gate spans pending promise; synthetic browser repeats added, not accepted yet.
+- Download/cache already has shared `auditBlobCache.get` promise per authorized key; measure before change. Live forwarding remains disabled and requires official owner proof. Independent device needs server-intent identity issued to both clients; no false inference from same text/bytes or arbitrary time window. Candidate hold.

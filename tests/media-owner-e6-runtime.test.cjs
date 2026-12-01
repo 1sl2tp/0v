@@ -1,13 +1,24 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),{webcrypto}=require('node:crypto');
 const html=fs.readFileSync('index.html','utf8');
+const actionPolicy=html.slice(html.indexOf('const ActionController=(()=>{'),html.indexOf('const MediaController={'));
 const gate=html.slice(html.indexOf(' const mediaPending=new Map();'),html.indexOf(' livePickerContext=()=>scope&&selected?scope:null;'));
 const policy=html.slice(html.indexOf('const DraftIsolation=(()=>{'),html.indexOf('/* INPUT-UNIFIED-01a:'));
 const impl=html.slice(html.indexOf(' // MEDIA-SEND-01 E6 — use the authenticated official owner;'),html.indexOf(' async function signout(){'));
 assert(gate.includes('mediaOwnerReady')&&impl.includes('async function sendOwnerMedia'));
 const account='10000000-0000-4000-8000-000000000001',room='20000000-0000-4000-8000-000000000001',message='30000000-0000-4000-8000-000000000001',peer='40000000-0000-4000-8000-000000000001';
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+function journalFixture(){
+ const data=new Map(),held=new Set(),waiters=new Map();
+ const storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+ const locks={async request(key,options,fn){
+  while(held.has(key)){if(options.ifAvailable)return fn(null);await new Promise(resolve=>{const q=waiters.get(key)||[];q.push(resolve);waiters.set(key,q)})}
+  held.add(key);try{return await fn({name:key})}finally{held.delete(key);const q=waiters.get(key)||[];waiters.delete(key);q.forEach(resolve=>resolve())}
+ }};
+ return {data,storage,locks};
+}
 function fixture(n=1,fail=''){
+ const journal=journalFixture();
  const state={draft:{value:'test image'},items:Array.from({length:n},(_,i)=>({key:i+1,kind:'image',mime:'image/png',width:10,height:10,blob:new Blob([new Uint8Array([i,1,2])],{type:'image/png'})})),requests:[],stored:new Map(),ticket:null,ack:null,commits:0,finishAttempts:0,status:'',revoked:false,wakes:0,refresh:0};
  const mocks={
   crypto:webcrypto,location:{origin:'https://1sl2tp.github.io'},ThreadBillAutoPolicy:{uuid},
@@ -28,6 +39,7 @@ function fixture(n=1,fail=''){
    if(action==='prepare'){
     assert.deepEqual(Object.keys(body),['room','client_id','body','images']);
     state.ticket??=body;assert.deepEqual(state.ticket,body);
+    if(state.holdPrepare){state.holdPrepare=false;await new Promise(resolve=>state.releasePrepare=resolve)}
     const paths=body.images.map(x=>account+'/'+room+'/'+x.id);
     if(fail==='path')paths[0]=peer+'/'+room+'/'+body.images[0].id;
     if(fail==='revoke'){state.revoke();}
@@ -41,8 +53,9 @@ function fixture(n=1,fail=''){
    return response(200,{ok:true,ack:state.ack});
   }
  };
- const factory=new Function('state','mocks','account','room','peer',String.raw`
+ const factory=new Function('state','mocks','account','room','peer','journal',String.raw`
  const {crypto,location,ThreadBillAutoPolicy,DraftMedia,Input,client,fetch}=mocks;
+ const globalThis={crypto,localStorage:journal.storage,navigator:{locks:journal.locks}};
  const endpoint='https://fixture.invalid',publicKey='fixture-key',standaloneBills=false,root={dataset:{screen:'chat'}},draft=state.draft,drafts=new Map(),pending=new Map();
  let scope={approved:true,accountId:account},rows=[{id:peer,conversationId:room,name:'Khách mẫu'}],selected=peer,active=peer,navigationEpoch=1,navigationPending=false,sending=false,choice=1,liveSyncDirty=false,liveCanSend;
  let draftOwner={session:scope,contact:peer};
@@ -54,8 +67,8 @@ function fixture(n=1,fail=''){
  state.rememberForeign=body=>DraftIsolation.remember('foreign-room',body);
  const isTextComposing=()=>false,updateComposer=()=>{},setSendStatus=x=>{state.status=x},loadDirectory=async()=>{state.refresh++},fetchLiveSnapshot=async()=>({}),renderLiveSnapshot=()=>{},wakeLiveSync=()=>{state.wakes++};
  state.revoke=()=>{scope=null;rows=[];mediaPending.clear()};
- `+policy+gate+impl+';return {send:sendOwnerMedia,can:liveCanSend,pending:mediaPending,status:mediaDraftStatus};');
- const api=factory(state,mocks,account,room,peer);return {state,...api};
+ `+actionPolicy+policy+gate+impl+';return {send:sendOwnerMedia,can:liveCanSend,pending:mediaPending,status:mediaDraftStatus};');
+ const reopen=()=>factory(state,mocks,account,room,peer,journal);const api=reopen();return {state,journal,reopen,...api};
 }
 test('actual runtime 1–8 ordered media and full canonical ACK',async()=>{for(let n=1;n<=8;n++){const f=fixture(n);assert(f.can());await f.send();assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0);assert.equal(f.state.draft.value,'');assert.equal(f.pending.size,0);assert.equal(f.state.wakes,1);assert.equal(f.state.requests.filter(x=>x.type==='upload').length,n);assert.equal(f.state.status,'')}});
 for(const fail of ['upload','finish','ack'])test('actual runtime same-key recovery: '+fail,async()=>{const f=fixture(8,fail);await f.send();assert.equal(f.pending.size,1);assert.equal(f.state.items.length,8);assert(f.can());const before=f.state.ticket.client_id;await f.send();assert.equal(f.state.ticket.client_id,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.items.length,0)});
@@ -70,3 +83,23 @@ test('caption wrong draft owner cannot prepare',async()=>{const f=fixture();f.st
 test('caption review: cancel, changed body, changed epoch and changed attachments cannot send',async()=>{for(const change of [f=>f.state.cancel(),f=>{f.state.draft.value+=' đổi';f.state.confirm()},f=>{f.state.switchEpoch();f.state.confirm()},f=>{f.state.items[0]={...f.state.items[0],key:99};f.state.confirm()}]){const f=fixture();f.state.draft.value=debt;await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);change(f);await new Promise(r=>setImmediate(r));assert.equal(f.state.requests.length,0)}});
 test('caption exact confirmation and retry preserve approved body, items and key',async()=>{const f=fixture(2,'finish');f.state.draft.value=debt;await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);f.state.confirm();await settle(()=>f.state.status.includes('Chưa xác nhận gửi ảnh'));const id=f.state.ticket.client_id;assert.equal(f.state.ticket.body,debt);f.state.draft.value='caption khác';const count=f.state.requests.length;await f.send();assert.equal(f.state.requests.length,count);f.state.draft.value=debt;await f.send();assert(f.state.review);f.state.confirm();await settle(()=>f.pending.size===0);assert.equal(f.state.ticket.client_id,id);assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0)});
 test('5191-character media caption cannot auto-send; empty caption remains permitted',async()=>{const f=fixture();f.state.draft.value='x'.repeat(5191);await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);f.state.cancel();f.state.draft.value='';await f.send();assert.equal(f.state.commits,1)});
+
+for(const fail of ['upload','finish','ack'])test('reload runtime with exact media reselected, durable batch + asset IDs: '+fail,async()=>{
+ const f=fixture(3,fail);await f.send();assert.equal(f.pending.size,1);
+ const ticket=structuredClone(f.state.ticket),count=f.state.requests.length;
+ // New controller/RAM state; the journal and synthetic server survive independently.
+ f.state.items=f.state.items.map((x,i)=>({...x,key:100+i}));
+ const next=f.reopen();assert.equal(next.pending.size,0);
+ const body=f.state.draft.value;f.state.draft.value='changed caption';await next.send();assert.equal(f.state.requests.length,count);assert.match(f.state.status,/Lệnh gửi trước chưa xác nhận/);
+ f.state.draft.value=body;f.state.items.reverse();await next.send();assert.equal(f.state.requests.length,count);
+ f.state.items.reverse();await next.send();
+ assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(next.pending.size,0);assert.equal(f.state.items.length,0);
+ const raw=[...f.journal.data.values()][0];for(const val of [body,account,room,peer,...ticket.images.map(x=>x.sha256)])assert(!raw.includes(val));
+});
+test('two runtime instances cannot prepare the same in-flight batch twice',async()=>{
+ const f=fixture(2,'finish');f.state.holdPrepare=true;
+ const flight=f.send();await settle(()=>typeof f.state.releasePrepare==='function');const before=f.state.requests.length;
+ const other=f.reopen();await other.send();assert.equal(f.state.requests.length,before);assert.match(f.state.status,/đang được xử lý ở phiên khác/);
+ f.state.releasePrepare();await flight;assert.equal(f.state.commits,1);const ticket=structuredClone(f.state.ticket);
+ await other.send();assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0);
+});
