@@ -179,6 +179,118 @@ def shared_intent_session_fence(directory):
     require(counts()==(before[0]+1,before[1]+2,before[2]+1),"recovery wrote duplicate")
     print("ACTION-ONCE E3c PG BRIDGE PASS: two independent credentials; existing owner rejects cross-session prepare/finish/receipt; A exact retry and B authorized canonical read; one message, two assets, one event; revoked B denied")
 
+
+# E3d: durable admission BEFORE the session-bound ticket exists. This is
+# disposable metadata only, NOT a new message writer or production SQL/API.
+# Real owner must enforce admission on every entry; existing E6 does not yet.
+class IntentAdmission:
+    def __init__(self,owner):
+        self.owner=owner
+    @staticmethod
+    def digest(b):
+        from dataclasses import asdict
+        # Bind command ID, account, room, body and ordered manifest; not a
+        # content-derived command ID. Session deliberately excluded for handoff.
+        payload=dict(account=b.account,room=b.room,client_id=b.client_id,body=b.body,
+                     images=[asdict(x) for x in b.images])
+        return hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+    def scope(self,credential,b):
+        from general_auth_contract import validate_authorization
+        from general_batch_owner_contract import validate_batch
+        validate_batch(b)
+        user,e=self.owner.resolve(credential,b.room)
+        validate_authorization(b,b.session,user,e,self.owner.now)
+        return e["session"]
+    def predicate(self,b):
+        return "actor="+q(b.account)+" and room="+q(b.room)+" and client_id="+q(b.client_id)+" and binding="+q(self.digest(b))
+    def member(self,b,session):
+        return "exists(select 1 from media_batch_fixture.membership p where p.actor="+q(b.account)+" and p.room="+q(b.room)+" and p.session_id="+q(session)+" and p.allowed)"
+    def issue(self,credential,b):
+        s=self.scope(credential,b)
+        raw=sql("insert into media_batch_fixture.intent_admission(actor,room,client_id,binding,issuer,holder,claimed) select "+
+            ",".join(map(q,(b.account,b.room,b.client_id,self.digest(b),s,s)))+",false where "+self.member(b,s)+" on conflict do nothing returning client_id")
+        if raw!=b.client_id: raise PermissionError("issue conflict")
+    def handoff(self,source,recipient,b,new):
+        a=self.scope(source,b);z=self.scope(recipient,new)
+        if self.digest(b)!=self.digest(new) or a==z: raise ValueError("handoff binding")
+        raw=sql("update media_batch_fixture.intent_admission set holder="+q(z)+" where "+self.predicate(b)+
+            " and issuer="+q(a)+" and holder="+q(a)+" and not claimed and "+self.member(b,a)+" and "+self.member(b,z)+" returning client_id")
+        return raw==b.client_id
+    def claim(self,credential,b):
+        s=self.scope(credential,b)
+        raw=sql("update media_batch_fixture.intent_admission set claimed=true where "+self.predicate(b)+
+            " and holder="+q(s)+" and "+self.member(b,s)+" returning client_id")
+        return raw==b.client_id
+    def prepare(self,bridge,credential,b):
+        # Same holder may re-enter after a crash. Do not transfer or create
+        # another command once claimed, even if owner ACK has not arrived.
+        if not self.claim(credential,b): raise PermissionError("intent not held")
+        return bridge.prepare(b,credential)
+    def recover(self,credential,b):
+        s=self.scope(credential,b)
+        found=sql("select client_id from media_batch_fixture.intent_admission where "+self.predicate(b)+
+                  " and claimed and (issuer="+q(s)+" or holder="+q(s)+") and "+self.member(b,s))
+        if found!=b.client_id: raise PermissionError("intent read denied")
+        return self.owner.recover_committed(credential,b)
+
+def pre_ticket_handoff(directory):
+    # Guarded by run()'s fixed CI-only database check. No production connection.
+    sql("create table media_batch_fixture.intent_admission(actor text not null,room text not null,client_id text not null,binding text not null,issuer text not null,holder text not null,claimed boolean not null,primary key(actor,client_id))")
+    sql("revoke all on media_batch_fixture.intent_admission from public")
+    for offset,race in [(2300,False),(2400,True)]:
+        o=SharedIntentPgOwner(directory,2,offset);a=o.batch;b=replace(a,session=uid(19))
+        sql("update media_batch_fixture.membership set allowed=true where actor="+q(a.account)+" and session_id="+q(b.session)+" and room="+q(a.room))
+        x=Bridge(o,lambda:o.now);g=IntentAdmission(o);before=counts();g.issue("fixture-A",a)
+        require(not g.claim("fixture-B",b),"ungranted B claimed")
+        require(not g.claim("fixture-A",replace(a,body="wrong")),"wrong body claimed")
+        require(not g.claim("fixture-A",replace(a,images=tuple(reversed(a.images)))),"wrong order claimed")
+        if race:
+            # Both PostgreSQL updates contend for the same durable row. Exactly
+            # one wins: claim A OR handoff B, never both.
+            with ThreadPoolExecutor(2) as pool:
+                f=pool.submit(g.claim,"fixture-A",a)
+                h=pool.submit(g.handoff,"fixture-A","fixture-B",a,b)
+                claimed,transferred=f.result(),h.result()
+            require(claimed!=transferred,"claim/handoff race")
+        else:
+            transferred=g.handoff("fixture-A","fixture-B",a,b)
+            require(transferred,"explicit pre-ticket transfer")
+        holder,other,token,other_token=(b,a,"fixture-B","fixture-A") if transferred else (a,b,"fixture-A","fixture-B")
+        # Recreate admission object to prove durable metadata, not shared RAM.
+        g=IntentAdmission(o)
+        require(counts()==before and not o.tickets,"admission published data")
+        require(not g.claim(other_token,other),"nonholder claimed")
+        t=g.prepare(x,token,holder);o.attest(t)
+        require(not g.handoff("fixture-A","fixture-B",a,b),"transfer after claim")
+        try: g.prepare(x,other_token,other)
+        except PermissionError: pass
+        else: raise AssertionError("nonholder prepare")
+        o.read_error=True
+        try: x.finish(t,token)
+        except ValueError: pass
+        else: raise AssertionError("lost ACK not exercised")
+        require(counts()==(before[0]+1,before[1]+2,before[2]+1),"canonical commit count")
+        o.read_error=False
+        require(g.prepare(x,token,holder)==t,"same ticket after restart")
+        ack=x.finish(t,token)
+        # In the A-claim branch B never received a handoff. Do not grant B read
+        # through the intent port simply because it knows the command ID.
+        if transferred:
+            require(g.recover(other_token,other)==ack,"issuer canonical recovery")
+        else:
+            try: g.recover(other_token,other)
+            except PermissionError: pass
+            else: raise AssertionError("ungranted recovery")
+        require(g.recover(token,holder)==ack,"holder recovery")
+        sql("update media_batch_fixture.membership set allowed=false where actor="+q(a.account)+" and session_id="+q(holder.session)+" and room="+q(a.room))
+        try: g.recover(token,holder)
+        except PermissionError: pass
+        else: raise AssertionError("revoked holder recovered")
+        require(counts()==(before[0]+1,before[1]+2,before[2]+1),"duplicate writer")
+        # Restore only disposable membership for subsequent test.
+        sql("update media_batch_fixture.membership set allowed=true where actor="+q(a.account)+" and session_id="+q(holder.session)+" and room="+q(a.room))
+        print("ACTION-ONCE E3d PG ADMISSION PASS race="+str(race)+" transferred="+str(transferred)+" one message, two assets, one event, owner session fence intact")
+
 def run():
     require(os.environ.get("MEDIA_FIXTURE_CI")=="1","fixture only")
     require(sql("select current_database()")=="forward_fixture_ci","fixture database required")
@@ -217,5 +329,6 @@ def run():
         # Previous negative test revokes room membership for A; restore only the disposable fixture.
         sql("update media_batch_fixture.membership set allowed=true where actor="+q(uid(1))+" and session_id="+q(uid(3))+" and room="+q(uid(2)))
         shared_intent_session_fence(tmp)
+        pre_ticket_handoff(tmp)
 
 if __name__=="__main__": run()

@@ -7,7 +7,7 @@ const name='Khách media mẫu',caption='Caption kiểm thử phục hồi ảnh
 const sdk='('+function(c){
  const {admin,room}=c;const callbacks=[];
  window.fixtureWake=()=>callbacks.forEach(cb=>cb({eventType:'INSERT',new:{conversation_id:room}}));
- window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin},access_token:'fixture-only'}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){callbacks.length=0},rpc:(n,a)=>window.__fixtureRPC(n,a),storage:{from(bucket){if(bucket!=='v21-media')throw Error('bucket');return {async info(key){return {data:{metadata:{eTag:'fixture-'+key}}}},async download(key){try{const bytes=await window.__fixtureDownload(key);return {data:new Blob([new Uint8Array(bytes)],{type:key==='fixture/report.csv'?'text/csv':'image/png'})}}catch{return {error:{message:'fixture download failed'}}}}}}}})};
+ window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin},access_token:'fixture-only'}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){callbacks.length=0},rpc:(n,a)=>window.__fixtureRPC(n,a),storage:{from(bucket){if(bucket!=='v21-media')throw Error('bucket');return {async info(key){return window.__fixtureInfo(key)},async download(key){try{const bytes=await window.__fixtureDownload(key);return {data:new Blob([new Uint8Array(bytes)],{type:key==='fixture/report.csv'?'text/csv':'image/png'})}}catch{return {error:{message:'fixture download failed'}}}}}}}})};
  const original=window.fetch.bind(window);window.fetch=async(input,init)=>{
   const u=new URL(typeof input==='string'?input:input.url,location.href);
   const owner=u.pathname.match(/^\/functions\/v1\/v21-media-owner-e6\/(prepare|finish)$/),upload=u.pathname.match(/^\/storage\/v1\/object\/v21-media\/(.+)$/);
@@ -59,6 +59,7 @@ function authority({withFile=false}={}){
   const install=async (p,active=server,metrics=null)=>{
    await p.exposeFunction('__fixtureRPC',async(n,a)=>{if(metrics){if(n==='v0_admin_read'&&a.p_kind==='thread')metrics.thread++;if(n==='v0_admin_media_revisions')metrics.revisions++}return active.rpc(n,a)});
    await p.exposeFunction('__fixtureMedia',active.media);
+   await p.exposeFunction('__fixtureInfo',key=>{if(metrics)metrics.info++;return active.state.stored.has(key)?{data:{metadata:{eTag:'fixture-'+key}}}:{error:{statusCode:'404'}}});
    await p.exposeFunction('__fixtureDownload',async key=>{const bytes=await active.download(key);if(metrics&&key!=='fixture/report.csv'){metrics.downloads++;metrics.bytes+=bytes.length}return bytes});
    if(metrics)await p.exposeFunction('__fixtureMetrics',()=>({...metrics}));
    await p.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
@@ -114,7 +115,7 @@ function authority({withFile=false}={}){
   const ca=await browser.newContext({viewport:{width:390,height:844}}),cb=await browser.newContext({viewport:{width:390,height:844}});
   try{
    const a=await ca.newPage(),b=await cb.newPage();
-   const metrics=()=>({thread:0,revisions:0,downloads:0,bytes:0}),ma=metrics(),mb=metrics();
+   const metrics=()=>({thread:0,revisions:0,info:0,downloads:0,bytes:0}),ma=metrics(),mb=metrics();
    for(const [page,s,m] of [[a,'A',ma],[b,'B',mb]]){
     await install(page,sharedServer,m);
     await page.exposeFunction('__sharedSubmit',(id,body,images)=>intent.submit(s,id,body,images));
@@ -137,6 +138,9 @@ function authority({withFile=false}={}){
    // E3c: distinguish repeated Realtime from reload; wait for the
    // authoritative thread read rather than sampling an already-ready DOM.
    const delta=(m,previous)=>Object.fromEntries(Object.keys(m).map(k=>[k,m[k]-previous[k]]));
+   const stats=page=>page.evaluate(()=>window.crmCacheStats());
+   const persisted=async page=>{await page.waitForFunction(()=>{const s=window.crmCacheStats?.();return !!s&&s.durableWrites+s.durableWriteErrors>=2},{},{timeout:30000}).catch(async e=>{console.error('E3d cache persistence blocker',engine.name(),await stats(page));throw e});const s=await stats(page);assert(s.durableWrites>=2&&s.durableWriteErrors===0,JSON.stringify(s));return {writes:s.durableWrites,errors:s.durableWriteErrors,hits:s.durableHits}};
+   const persistedA=await persisted(a),persistedB=await persisted(b);
    const beforeA={...ma},beforeB={...mb};
    for(const [page,prior] of [[a,beforeA],[b,beforeB]]){
     await page.evaluate(()=>{fixtureWake();fixtureWake()});
@@ -144,10 +148,14 @@ function authority({withFile=false}={}){
     await canonical(page);
    }
    const realtimeA=delta(ma,beforeA),realtimeB=delta(mb,beforeB),beforeF5={...mb};
+   assert(realtimeA.thread>0&&realtimeB.thread>0,JSON.stringify({realtimeA,realtimeB}));
+   assert.equal(realtimeA.downloads+realtimeB.downloads,0);
    await b.reload();await ready(b);await canonical(b);assert.equal(sharedServer.state.calls.length,6);
    const f5B=delta(mb,beforeF5);
    const warmDelta=realtimeA.downloads+realtimeB.downloads+f5B.downloads;
-   console.log('ACTION-ONCE-01 E3c CACHE '+engine.name()+' '+JSON.stringify({realtimeA,realtimeB,f5B}));
+   const afterF5=await stats(b);
+   console.log('ACTION-ONCE-01 E3d CACHE '+engine.name()+' '+JSON.stringify({persistedA,persistedB,realtimeA,realtimeB,f5B,durableHits:afterF5.durableHits,durableWrites:afterF5.durableWrites,durableWriteErrors:afterF5.durableWriteErrors}));
+   assert.equal(f5B.downloads,0,JSON.stringify(f5B));assert.equal(f5B.bytes,0);assert(afterF5.durableHits>=2,JSON.stringify(afterF5));
    // Keep measured diagnostic separate from the existing full cache CI gate.
    // Do not infer a cache failure cause from an incomplete SDK fixture.
    // Hold actual file download across 20 synthetic repeat events, then retry once.
