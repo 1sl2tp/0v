@@ -970,6 +970,4488 @@ REVOKE ALL ON FUNCTION ci_media_private.commit_0v_media_e5(uuid,text,text,jsonb)
 revoke all on function ci_media_private.e5_legacy_assets_send(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
 revoke all on function ci_media_private.e5_legacy_images_send(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
 """)
+# E6 private reserve/attest candidate from CHAT 4598f50, remapped only for local stack.
+sql("""
+-- MEDIA-SEND-01 E6 — private reserve and verified-proof persistence, NOT APPLIED.
+-- Reuse E5 authority, ticket and canonical writer. No new writer, public
+-- endpoint, grant, Storage policy or production migration. Trusted transport
+-- must authenticate the original caller and verify actual bytes before attest.
+CREATE FUNCTION ci_media_private.reserve_0v_media_e6(p_room uuid,p_client_id text,p_body text,p_manifest jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path TO '' AS $reserve_e6$
+DECLARE
+ s record; t ci_media_private.media_0v_ticket_e5%rowtype;
+ av integer; cv integer; a jsonb; ord bigint; aid uuid; seen uuid[] := '{}';
+BEGIN
+ SELECT * INTO STRICT s FROM ci_media_private.resolve_0v_media_admin(p_room);
+ IF p_client_id IS NULL OR p_client_id !~ '^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        call="ci_media_private.reserve_0v_media_e6("+",".join(map(q,(e5_room,client,body,json.dumps(manifest))))+")"
+        stmt+="perform "+call+"; "
+        # Exact same-key reserve must preserve one ticket and its original expiry.
+        stmt+="if "+call+" is distinct from "+call+" then raise exception 'reserve_replay_changed'; end if; "
+        conflict="ci_media_private.reserve_0v_media_e6("+",".join(map(q,(e5_room,client,body+" changed",json.dumps(manifest))))+")"
+        stmt+="begin perform "+conflict+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_ticket_scope_or_manifest_conflict' then raise; end if; end; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        call="ci_media_private.attest_0v_media_e6("+",".join(map(q,(e5_room,client,body,json.dumps(manifest),json.dumps(proofs))))+")"
+        changed=[dict(p) for p in proofs]; changed[0]["object_version"]="changed"
+        bad="ci_media_private.attest_0v_media_e6("+",".join(map(q,(e5_room,client,body,json.dumps(manifest),json.dumps(changed))))+")"
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin begin perform "+bad+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_object_version_conflict' then raise; end if; end; perform "+call+"; perform "+call+"; begin perform "+bad+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_proof_conflict' then raise; end if; end; end $attest$; commit;")
+        print("LOCAL E6 RESERVE/ATTEST PASS n="+str(len(manifest)),flush=True)
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+ OR p_body IS NULL OR p_body<>btrim(p_body) OR char_length(p_body)>8000
+ OR jsonb_typeof(p_manifest) IS DISTINCT FROM 'array'
+ THEN RAISE EXCEPTION 'media_invalid_request'; END IF;
+ IF jsonb_array_length(p_manifest) NOT BETWEEN 1 AND 8 THEN RAISE EXCEPTION 'media_invalid_count'; END IF;
+ FOR a,ord IN SELECT value,ordinality FROM jsonb_array_elements(p_manifest) WITH ORDINALITY LOOP
+  IF jsonb_typeof(a) IS DISTINCT FROM 'object'
+  OR coalesce(a->>'id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+  OR (a->>'kind') IS DISTINCT FROM 'image'
+  OR coalesce(a->>'mime_type','') NOT IN ('image/jpeg','image/png')
+  OR coalesce(a->>'content_hash','') !~ '^[0-9a-f]{64}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+  OR jsonb_typeof(a->'size_bytes') IS DISTINCT FROM 'number'
+  OR jsonb_typeof(a->'width_px') IS DISTINCT FROM 'number'
+  OR jsonb_typeof(a->'height_px') IS DISTINCT FROM 'number'
+  OR jsonb_typeof(a->'sort_index') IS DISTINCT FROM 'number'
+  OR coalesce(a->>'size_bytes','') !~ '^[0-9]{1,8}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+  OR coalesce(a->>'width_px','') !~ '^[0-9]{1,4}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+  OR coalesce(a->>'height_px','') !~ '^[0-9]{1,4}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+  OR (a->>'sort_index') IS DISTINCT FROM (ord-1)::text
+  THEN RAISE EXCEPTION 'media_invalid_manifest'; END IF;
+  aid:=(a->>'id')::uuid;
+  IF aid=ANY(seen) OR (a->>'storage_key') IS DISTINCT FROM (s.account_id::text||'/'||p_room::text||'/'||aid::text)
+  OR (a->>'size_bytes')::bigint NOT BETWEEN 1 AND 15728640
+  OR (a->>'width_px')::int NOT BETWEEN 1 AND 4096 OR (a->>'height_px')::int NOT BETWEEN 1 AND 4096
+  OR (a->>'width_px')::bigint*(a->>'height_px')::bigint>4000000
+  THEN RAISE EXCEPTION 'media_invalid_manifest'; END IF;
+  seen:=array_append(seen,aid);
+ END LOOP;
+ SELECT version INTO STRICT av FROM ci_media_private.e5_accounts WHERE id=s.account_id;
+ SELECT version INTO STRICT cv FROM ci_media_private.e5_accounts WHERE id=s.contact_id;
+ INSERT INTO ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at)
+ VALUES(s.account_id,p_client_id,s.auth_session_id,auth.uid(),p_room,s.contact_id,av,cv,p_body,p_manifest,clock_timestamp()+interval '15 minutes')
+ ON CONFLICT(actor,client_id) DO NOTHING;
+ SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5 WHERE actor=s.account_id AND client_id=p_client_id FOR UPDATE;
+ IF t.auth_session_id IS DISTINCT FROM s.auth_session_id OR t.auth_user_id IS DISTINCT FROM auth.uid()
+ OR t.room IS DISTINCT FROM p_room OR t.contact_id IS DISTINCT FROM s.contact_id
+ OR t.actor_version IS DISTINCT FROM av OR t.contact_version IS DISTINCT FROM cv
+ OR t.body IS DISTINCT FROM p_body OR t.manifest IS DISTINCT FROM p_manifest
+ THEN RAISE EXCEPTION 'media_ticket_scope_or_manifest_conflict'; END IF;
+ IF t.receipt IS NULL AND t.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'media_ticket_expired'; END IF;
+ RETURN jsonb_build_object('state',CASE WHEN t.receipt IS NOT NULL THEN 'committed' WHEN t.proof IS NOT NULL THEN 'verified' ELSE 'pending' END,'expires_at',t.expires_at);
+END;
+$reserve_e6$;
+REVOKE ALL ON FUNCTION ci_media_private.reserve_0v_media_e6(uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+
+CREATE FUNCTION ci_media_private.attest_0v_media_e6(p_room uuid,p_client_id text,p_body text,p_manifest jsonb,p_proof jsonb)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path TO '' AS $attest_e6$
+DECLARE
+ s record; t ci_media_private.media_0v_ticket_e5%rowtype; a jsonb; p jsonb; ord bigint;
+BEGIN
+ SELECT * INTO STRICT s FROM ci_media_private.resolve_0v_media_admin(p_room);
+ -- Never create a missing ticket through the attestation operation.
+ SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5 WHERE actor=s.account_id AND client_id=p_client_id FOR UPDATE;
+ IF t.auth_session_id IS DISTINCT FROM s.auth_session_id OR t.auth_user_id IS DISTINCT FROM auth.uid()
+ OR t.room IS DISTINCT FROM p_room OR t.contact_id IS DISTINCT FROM s.contact_id
+ OR t.actor_version IS DISTINCT FROM (SELECT version FROM ci_media_private.e5_accounts WHERE id=s.account_id)
+ OR t.contact_version IS DISTINCT FROM (SELECT version FROM ci_media_private.e5_accounts WHERE id=s.contact_id)
+ OR t.body IS DISTINCT FROM p_body OR t.manifest IS DISTINCT FROM p_manifest
+ THEN RAISE EXCEPTION 'media_ticket_scope_or_manifest_conflict'; END IF;
+ IF t.receipt IS NOT NULL THEN RAISE EXCEPTION 'media_already_committed'; END IF;
+ IF t.expires_at<=clock_timestamp() THEN RAISE EXCEPTION 'media_ticket_expired'; END IF;
+ IF jsonb_typeof(p_proof) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'media_proof_required'; END IF;
+ IF jsonb_array_length(p_proof)<>jsonb_array_length(t.manifest) THEN RAISE EXCEPTION 'media_proof_count'; END IF;
+ IF t.proof IS NOT NULL AND t.proof IS DISTINCT FROM p_proof THEN RAISE EXCEPTION 'media_proof_conflict'; END IF;
+ FOR a,ord IN SELECT value,ordinality FROM jsonb_array_elements(t.manifest) WITH ORDINALITY LOOP
+  p:=p_proof->((ord-1)::int);
+  IF jsonb_typeof(p) IS DISTINCT FROM 'object'
+  OR (p @> jsonb_build_object('storage_key',a->'storage_key','content_hash',a->'content_hash','size_bytes',a->'size_bytes','mime_type',a->'mime_type','width_px',a->'width_px','height_px',a->'height_px')) IS DISTINCT FROM true
+  OR coalesce(p->>'object_id','') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
+sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
+def e5_counts():
+    return tuple(int(sql("select count(*) from ci_media_private."+name)) for name in ("e5_messages","e5_assets"))
+def e5_make(n):
+    manifest=[]; blobs=[]
+    for i in range(n):
+        aid=str(uuid.uuid4()); mime="image/png" if i%2==0 else "image/jpeg"
+        buf=io.BytesIO(); Image.new("RGB",(16+i,24),(20*i,100,150)).save(buf,format="PNG" if i%2==0 else "JPEG")
+        blob=buf.getvalue()
+        manifest.append(dict(id=aid,kind="image",storage_key="/".join((e5_admin,e5_room,aid)),mime_type=mime,size_bytes=len(blob),content_hash=hashlib.sha256(blob).hexdigest(),width_px=16+i,height_px=24,sort_index=i))
+        blobs.append(blob)
+    return "0v:"+str(uuid.uuid4()),"E5 strict "+str(n),manifest,blobs
+def e5_reserve(batch,legacy=False):
+    client,body,manifest,_=batch
+    # Single transaction, verified authority, exact ordered ticket and paths.
+    stmt="begin; "+e5_context(e5_verified)+" do $reserve$ declare scope record; begin select * into strict scope from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); "
+    if not legacy:
+        stmt+="insert into ci_media_private.media_0v_ticket_e5(actor,client_id,auth_session_id,auth_user_id,room,contact_id,actor_version,contact_version,body,manifest,expires_at) select scope.account_id,"+q(client)+",scope.auth_session_id,auth.uid(),"+q(e5_room)+",scope.contact_id,a.version,p.version,"+q(body)+","+q(json.dumps(manifest))+",clock_timestamp()+interval '15 minutes' from ci_media_private.e5_accounts a,ci_media_private.e5_accounts p where a.id=scope.account_id and p.id=scope.contact_id; "
+    for m in manifest:
+        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    sql(stmt+"end $reserve$; commit;")
+def e5_attest(batch,legacy=False):
+    client,body,manifest,blobs=batch; proofs=[]
+    for m,data in zip(manifest,blobs):
+        path=m["storage_key"]
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
+        req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
+        ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
+        before=json.loads(sql(ident)); actual=req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE)
+        verified=verify_general_image(actual,m["size_bytes"],m["content_hash"],m["mime_type"])
+        assert (verified["width"],verified["height"])==(m["width_px"],m["height_px"])
+        assert before==json.loads(sql(ident)) and before["object_version"]
+        proofs.append(dict(before,**{k:m[k] for k in ("storage_key","content_hash","size_bytes","mime_type","width_px","height_px")}))
+    if not legacy:
+        sql("begin; "+e5_context(e5_verified)+" do $attest$ begin perform * from ci_media_private.resolve_0v_media_admin("+q(e5_room)+"); update ci_media_private.media_0v_ticket_e5 set proof="+q(json.dumps(proofs))+" where actor="+q(e5_admin)+" and client_id="+q(client)+" and proof is null and receipt is null; if not found then raise exception 'proof_conflict'; end if; end $attest$; commit;")
+def e5_call(batch,legacy=False):
+    client,body,manifest,_=batch
+    fn="ci_media_private.e5_legacy_images_send" if legacy else "ci_media_private.commit_0v_media_e5"
+    args=([e5_app] if legacy else [])+[e5_room,client,body,json.dumps(manifest)]
+    return fn+"("+",".join(map(q,args))+")"
+def e5_send(batch,legacy=False):
+    return json.loads(sql("begin; "+e5_context(e5_verified)+"select "+e5_call(batch,legacy)+"; commit;"))
+def e5_expect(label,batch,error,change="",legacy=False):
+    old=e5_counts()
+    sql("begin; "+e5_context(e5_verified)+change+" do $negative$ begin perform "+e5_call(batch,legacy)+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>"+q(error)+" then raise; end if; end $negative$; rollback;")
+    assert e5_counts()==old
+    print("LOCAL E5 COMMIT DENIED "+label,flush=True)
+
+# E5 trigger parity subset: nine functions from deployed CHAT read-only metadata,
+# with names remapped, no external transport or production tables.
+# Bank guard separately reproduced without net.http_post; customer-summary
+# dirty triggers and actual Zalo delivery remain outside this fixture.
+sql("""
+alter table ci_media_private.e5_messages add column reply_to_message_id uuid, add column reply_preview text, add column reply_sender_account_id uuid;
+alter table ci_media_private.e5_accounts add column contact_group text;
+create table public.ci_e5_sync_events(id bigint generated always as identity primary key,target_account_id uuid not null,entity_type text not null,entity_key text not null,conversation_id uuid not null,op text not null,entity_version int not null,payload jsonb not null);
+alter table public.ci_e5_sync_events enable row level security;
+revoke all on public.ci_e5_sync_events from public,anon,authenticated;
+grant select on public.ci_e5_sync_events to authenticated;
+create table ci_media_private.e5_push_outbox(message_id uuid,recipient_account_id uuid,sender_account_id uuid,conversation_id uuid,state text,available_at timestamptz,unique(message_id,recipient_account_id));
+create table ci_media_private.e5_zalo_links(chat_account_id uuid primary key,linked_by_account_id uuid,zalo_id text,linked_at timestamptz);
+create table ci_media_private.e5_zalo_outbox(chat_message_id uuid,chat_account_id uuid,zalo_id text,direction text,state text,attempt_count int,delivery_part text,created_at timestamptz,updated_at timestamptz);
+create unique index e5_zalo_part on ci_media_private.e5_zalo_outbox(chat_message_id,delivery_part) where direction='outbound' and chat_message_id is not null;
+create table ci_media_private.e5_bank_probe(media_asset_id uuid primary key);
+CREATE OR REPLACE FUNCTION ci_media_private.bump_media_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.message_id,new.storage_key,new.content_hash,new.deleted_at,new.duration_ms,new.size_bytes)
+     is distinct from
+     row(old.message_id,old.storage_key,old.content_hash,old.deleted_at,old.duration_ms,old.size_bytes) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.bump_message_version()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  if row(new.body,new.deleted_at)
+     is distinct from
+     row(old.body,old.deleted_at) then
+    new.version := old.version + 1;
+    new.updated_at := now();
+  end if;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_media_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'message_id',new.message_id,
+    'owner_account_id',new.owner_account_id,
+    'kind',new.kind,
+    'file_name',new.file_name,
+    'mime_type',new.mime_type,
+    'size_bytes',new.size_bytes,
+    'duration_ms',new.duration_ms,
+    'storage_key',new.storage_key,
+    'content_hash',new.content_hash,
+    'width_px',new.width_px,
+    'height_px',new.height_px,
+    'sort_index',new.sort_index,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'media',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_message_sync()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_a uuid;
+  v_b uuid;
+  v_payload jsonb;
+  v_op text;
+begin
+  select c.member_a,c.member_b into v_a,v_b
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+
+  if v_a is null or v_b is null then return new; end if;
+
+  v_op := case when new.deleted_at is null then 'upsert' else 'delete' end;
+  v_payload := jsonb_build_object(
+    'id',new.id,
+    'conversation_id',new.conversation_id,
+    'sender_account_id',new.sender_account_id,
+    'client_id',new.client_id,
+    'body',new.body,
+    'reply_to_message_id',new.reply_to_message_id,
+    'reply_preview',new.reply_preview,
+    'reply_sender_account_id',new.reply_sender_account_id,
+    'created_at',new.created_at,
+    'updated_at',new.updated_at,
+    'deleted_at',new.deleted_at,
+    'version',new.version
+  );
+
+  perform ci_media_private.emit_sync_event(v_a,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  perform ci_media_private.emit_sync_event(v_b,'message',new.id::text,new.conversation_id,v_op,new.version,v_payload);
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.emit_sync_event(p_target_account_id uuid, p_entity_type text, p_entity_key text, p_conversation_id uuid, p_op text, p_entity_version integer, p_payload jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  insert into public.ci_e5_sync_events(
+    target_account_id,entity_type,entity_key,conversation_id,op,entity_version,payload
+  )
+  values(
+    p_target_account_id,p_entity_type,p_entity_key,p_conversation_id,p_op,
+    greatest(1,coalesce(p_entity_version,1)),coalesce(p_payload,'{}'::jsonb)
+  );
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_admin_push()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_recipient_id uuid;
+  v_recipient_role text;
+begin
+  if new.deleted_at is not null then return new; end if;
+
+  select a.role into v_sender_role
+  from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_sender_role<>'user' then return new; end if;
+
+  select case
+    when c.member_a=new.sender_account_id then c.member_b
+    when c.member_b=new.sender_account_id then c.member_a
+    else null
+  end
+  into v_recipient_id
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id;
+  if v_recipient_id is null then return new; end if;
+
+  select a.role into v_recipient_role
+  from ci_media_private.e5_accounts a
+  where a.id=v_recipient_id
+    and a.deleted_at is null
+    and a.locked_at is null;
+  if v_recipient_role<>'admin' then return new; end if;
+
+  insert into ci_media_private.e5_push_outbox(
+    message_id,recipient_account_id,sender_account_id,conversation_id,state,available_at
+  ) values(
+    new.id,v_recipient_id,new.sender_account_id,new.conversation_id,'pending',now()
+  )
+  on conflict(message_id,recipient_account_id) do nothing;
+
+  return new;
+exception when others then
+  -- Push is secondary delivery and must never block canonical message insertion.
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_media_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_message ci_media_private.e5_messages%rowtype;
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or new.message_id is null
+     or new.kind not in ('image','audio','file') then return new; end if;
+
+  select * into v_message from ci_media_private.e5_messages m
+  where m.id=new.message_id and m.deleted_at is null;
+  if v_message.id is null then return new; end if;
+
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=v_message.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=v_message.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=v_message.conversation_id
+    and v_message.sender_account_id in(c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer
+    and l.linked_by_account_id=v_message.sender_account_id;
+  if v_link.chat_account_id is null or v_message.created_at<v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    v_message.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'media',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.enqueue_zalo_outbound()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_sender_role text;
+  v_peer uuid;
+  v_peer_role text;
+  v_link ci_media_private.e5_zalo_links%rowtype;
+begin
+  if new.deleted_at is not null or btrim(coalesce(new.body,''))='' then
+    return new;
+  end if;
+  select a.role into v_sender_role from ci_media_private.e5_accounts a
+  where a.id=new.sender_account_id and a.deleted_at is null;
+  if v_sender_role <> 'admin' then return new; end if;
+
+  select case when c.member_a=new.sender_account_id then c.member_b else c.member_a end
+  into v_peer
+  from ci_media_private.e5_conversations c
+  where c.id=new.conversation_id and new.sender_account_id in (c.member_a,c.member_b);
+  if v_peer is null then return new; end if;
+
+  select a.role into v_peer_role from ci_media_private.e5_accounts a
+  where a.id=v_peer and a.deleted_at is null;
+  if v_peer_role <> 'user' then return new; end if;
+
+  select * into v_link from ci_media_private.e5_zalo_links l
+  where l.chat_account_id=v_peer and l.linked_by_account_id=new.sender_account_id;
+  if v_link.chat_account_id is null or new.created_at < v_link.linked_at then return new; end if;
+
+  insert into ci_media_private.e5_zalo_outbox(
+    chat_message_id,chat_account_id,zalo_id,direction,state,attempt_count,
+    delivery_part,created_at,updated_at
+  ) values(
+    new.id,v_peer,v_link.zalo_id,'outbound','pending',0,
+    'text',now(),now()
+  )
+  on conflict(chat_message_id,delivery_part)
+    where direction='outbound' and chat_message_id is not null
+  do nothing;
+  return new;
+end;
+$function$;
+CREATE OR REPLACE FUNCTION ci_media_private.taphoa_order_image_only_message()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+ IF NEW.deleted_at IS NULL
+   AND NEW.client_id ~ '^taphoa:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(order|order-edit|deliver|staff-order)$'
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_accounts a
+       WHERE a.id=NEW.sender_account_id AND a.role='admin'
+         AND a.deleted_at IS NULL AND a.locked_at IS NULL)
+   AND EXISTS(SELECT 1 FROM ci_media_private.e5_conversations c
+       WHERE c.id=NEW.conversation_id
+         AND (c.member_a=NEW.sender_account_id OR c.member_b=NEW.sender_account_id))
+ THEN
+   NEW.body:='';
+ END IF;
+ RETURN NEW;
+END;
+$function$;
+create function ci_media_private.e5_bank_guard_probe() returns trigger language plpgsql set search_path='' as $bank$
+declare sender uuid;
+begin
+ if new.kind<>'image' or new.deleted_at is not null or new.message_id is null then return new; end if;
+ select m.sender_account_id into sender from ci_media_private.e5_messages m join ci_media_private.e5_accounts a on a.id=m.sender_account_id
+ where m.id=new.message_id and m.deleted_at is null and m.sender_account_id=new.owner_account_id and a.role='user' and a.contact_group='customer' and a.deleted_at is null and a.locked_at is null;
+ if sender is not null then insert into ci_media_private.e5_bank_probe values(new.id) on conflict do nothing; end if;
+ return new;
+end;$bank$;
+create trigger v21_messages_bump_version_trg before update on ci_media_private.e5_messages for each row execute function ci_media_private.bump_message_version();
+create trigger v21_media_assets_bump_version_trg before update on ci_media_private.e5_assets for each row execute function ci_media_private.bump_media_version();
+create trigger v21_messages_emit_sync_trg after insert or update on ci_media_private.e5_messages for each row execute function ci_media_private.emit_message_sync();
+create trigger v21_media_assets_emit_sync_trg after insert or update on ci_media_private.e5_assets for each row execute function ci_media_private.emit_media_sync();
+create trigger v21_admin_push_enqueue_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_admin_push();
+create trigger v21_messages_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_messages for each row execute function ci_media_private.enqueue_zalo_outbound();
+create trigger v21_media_assets_enqueue_zalo_outbound_trg after insert on ci_media_private.e5_assets for each row execute function ci_media_private.enqueue_zalo_media_outbound();
+create trigger taphoa_order_image_only_before_insert before insert on ci_media_private.e5_messages for each row execute function ci_media_private.taphoa_order_image_only_message();
+create trigger e5_bank_probe after insert on ci_media_private.e5_assets for each row execute function ci_media_private.e5_bank_guard_probe();
+alter publication supabase_realtime add table public.ci_e5_sync_events;
+""")
+sql("insert into ci_media_private.e5_zalo_links values("+",".join(map(q,(e5_contact,e5_admin,"synthetic-zalo")))+",clock_timestamp()-interval '1 day'); update ci_media_private.e5_accounts set contact_group='customer' where id="+q(e5_contact))
+sql("create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using ((target_account_id="+q(e5_admin)+" and auth.uid()="+q(a)+") or (target_account_id="+q(e5_contact)+" and auth.uid()="+q(b)+"))")
+# Check all entry-point grants, including absence of private schema usage.
+for role in ("anon","authenticated"):
+    for fn in ("resolve_0v_media_admin(uuid)","media_assets_send_core_e5(uuid,uuid,text,text,jsonb,boolean)","commit_0v_media_e5(uuid,text,text,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+fn)+",'execute')")=="f"
+    assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
+    assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
+print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+def e5_effect_counts():
+    return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
+
+e5_paths=[]
+try:
+    for n in range(1,9):
+        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        e5_expect("unverified-"+str(n),batch,"media_proof_required")
+        e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            first,second=list(ex.map(lambda _:e5_send(batch),range(2)))
+        assert first==second and e5_counts()==(before[0]+1,before[1]+n)
+        assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+        for token,target in ((a2,e5_admin),(b2,e5_contact)):
+            events=js("/rest/v1/ci_e5_sync_events?conversation_id=eq."+e5_room,token)
+            assert all(e["target_account_id"]==target for e in events)
+            current=[e for e in events if e["entity_key"] in [first["message"]["id"]]+[m["id"] for m in first["media"]]]
+            assert len(current)==n+1 and sum(e["entity_type"]=="message" for e in current)==1
+            assert sum(e["entity_type"]=="media" for e in current)==n
+        print("LOCAL E5 TRIGGER SUBSET PASS n="+str(n)+" two targets, zero duplicate sync/outbox/push/bank",flush=True)
+        assert first["message"]["client_id"]==batch[0] and first["message"]["body"]==batch[1]
+        assert [m["id"] for m in first["media"]]==[m["id"] for m in batch[2]]
+        e5_expect("changed-body", (batch[0],batch[1]+" changed",batch[2],batch[3]),"media_ticket_scope_or_manifest_conflict")
+        if n==8:
+            e5_expect("wrong-version",batch,"media_object_version_conflict",change="update ci_media_private.media_0v_ticket_e5 set proof=jsonb_set(proof,'{0,object_version}',to_jsonb('changed'::text)) where client_id="+q(batch[0])+";")
+            e5_expect("revision-changed",batch,"media_ticket_scope_or_manifest_conflict",change="update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact)+";")
+            e5_expect("deleted-message",batch,"media_receipt_message_conflict",change="update ci_media_private.e5_messages set deleted_at=now() where client_id="+q(batch[0])+";")
+            e5_expect("legacy-reserved-key",batch,"media_reserved_client_id",legacy=True)
+        print("LOCAL E5 SHARED WRITER PASS n="+str(n)+" exact concurrent receipt",flush=True)
+    raw=e5_make(2); legacy=(str(uuid.uuid4()),"E5 legacy",raw[2],raw[3])
+    e5_reserve(legacy,legacy=True); e5_paths.extend(m["storage_key"] for m in legacy[2]); e5_attest(legacy,legacy=True)
+    before=e5_counts(); first=e5_send(legacy,True); retry=e5_send(legacy,True)
+    assert first["message"]==retry["message"] and first["media"]==retry["media"] and e5_counts()==(before[0]+1,before[1]+2)
+    print("LOCAL E5 LEGACY IMAGE WRAPPER PASS exact replay",flush=True)
+finally:
+    if e5_paths: req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 STORAGE CLEANUP PASS",flush=True)
+
+# E5 browser integration: reuse the unchanged 0v runtime and its existing
+# local browser harness, but consume actual per-target canonical sync rows.
+# This is an event-backed local read adapter, not the production RPC owner.
+sql("""
+drop policy ci_e5_read on public.ci_e5_sync_events;
+create policy ci_e5_read on public.ci_e5_sync_events for select to authenticated using (
+ exists(select 1 from public.ci_media_member where actor=auth.uid())
+ and ((target_account_id='ADMIN_PLACEHOLDER'::uuid and auth.uid()='AUTH_A_PLACEHOLDER'::uuid)
+ or (target_account_id='CONTACT_PLACEHOLDER'::uuid and auth.uid()='AUTH_B_PLACEHOLDER'::uuid)));
+create policy ci_e5_storage_read on storage.objects for select to authenticated using (
+ bucket_id='ci-media-e5' and exists(select 1 from public.ci_e5_sync_events e where e.entity_type='media' and e.op='upsert' and e.payload->>'storage_key'=name));
+notify pgrst,'reload schema';
+""".replace("ADMIN_PLACEHOLDER",e5_admin).replace("AUTH_A_PLACEHOLDER",a).replace("CONTACT_PLACEHOLDER",e5_contact).replace("AUTH_B_PLACEHOLDER",b))
+e5_browser_path=root/"tests"/"media-send-e5-generated.cjs"
+assert not e5_browser_path.exists()
+e5_browser_path.write_text(r"""// Isolated runtime integration, not the production SDK or a production deployment.
+'use strict';
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),readline=require('node:readline');
+const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
+const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
+async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
+const html=fs.readFileSync('index.html','utf8');
+// An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
+assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
+const room='30000000-0000-4000-8000-000000000001';
+// All membership, message, manifest, asset and file reads are real authenticated
+// local HTTP calls. Only the legacy RPC response shape and room label are adapters.
+function adapter(conf){
+ const {key,token,account,authUser,peer,room,label,origin}=conf;
+ const f=window.__localStage={downloads:0,bytes:0,events:0,ready:false,errors:0,trace:[],rpc:[],auth:[]};
+ const headers={apikey:key,Authorization:'Bearer '+token};
+ const fetchLocal=async(path,blob=false)=>{
+  if(!/^\/(auth|rest|storage)\/v1\//.test(path))throw Error('non-local request');
+  const family=path.split('?')[0].split('/').slice(1,4).join('/');
+  let r;try{r=await fetch(origin+path,{headers,cache:'no-store',redirect:'error'})}catch(e){f.trace.push({family,error:e?.name||'network'});throw e}
+  f.trace.push({family,status:r.status});
+  if(!r.ok)throw {code:String(r.status),message:'local service denied',statusCode:String(r.status)};
+  return blob?r.blob():r.json();
+ };
+ const member=async()=>{const rows=await fetchLocal('/rest/v1/ci_media_member?select=actor&actor=eq.'+authUser);return rows.length===1&&rows[0].actor===authUser};
+ const user=async()=>{const u=await fetchLocal('/auth/v1/user');if(u.id!==authUser)throw Error('wrong identity');return u};
+ const wrap=async(fn,tag='operation')=>{try{const data=await fn();f.auth.push({tag,ok:true,...(tag==='factors'?{verified:data.totp.filter(x=>x.status==='verified').length}:tag==='aal'?{level:data.currentLevel}:{})});return {data,error:null}}catch(e){f.auth.push({tag,ok:false,code:String(e?.code||e?.name||'error').slice(0,30)});return {data:null,error:e}}};
+ const syncRows=()=>fetchLocal('/rest/v1/ci_e5_sync_events?conversation_id=eq.'+room+'&order=id.asc');
+ const messageRows=async()=> (await syncRows()).filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.payload);
+ async function thread(){if(!await member())throw {code:'42501',message:'permission denied'};return await messageRows()}
+ async function assets(){
+  if(!await member())throw {code:'42501',message:'permission denied'};
+  const rows=await syncRows(), ids=new Set(rows.filter(e=>e.entity_type==='message'&&e.op==='upsert'&&e.payload.body===label).map(e=>e.entity_key));
+  return rows.filter(e=>e.entity_type==='media'&&e.op==='upsert'&&ids.has(e.payload.message_id)).map(e=>e.payload).sort((a,b)=>a.sort_index-b.sort_index);
+ }
+ const info=path=>fetchLocal('/storage/v1/object/info/authenticated/ci-media-e5/'+path);
+ const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
+ let client;
+ window.supabase={createClient:()=>client||=( {
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+   getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
+   listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
+  }},
+  channel(){let cb,ws,heartbeat;const topic='realtime:ci-browser-'+account;
+   const self={on(type,filter,handler){if(type==='postgres_changes'&&filter.table==='v21_messages')cb=handler;return self},
+    subscribe(){ws=new WebSocket(origin.replace(/^http/,'ws')+'/realtime/v1/websocket?apikey='+encodeURIComponent(key)+'&vsn=1.0.0');
+     ws.onopen=()=>ws.send(JSON.stringify({topic,event:'phx_join',ref:'1',payload:{config:{broadcast:{ack:false,self:false},presence:{key:''},postgres_changes:[{event:'INSERT',schema:'public',table:'ci_e5_sync_events'}]},access_token:token}}));
+     ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='system'&&m.payload.status==='ok'&&m.payload.extension==='postgres_changes')f.ready=true;if(m.event==='postgres_changes'){f.events++;cb?.(m.payload)}};
+     ws.onerror=()=>{f.errors++};heartbeat=setInterval(()=>{if(ws.readyState===1)ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))},15000);return self},
+    close(){clearInterval(heartbeat);ws?.close()}};return self},
+  removeChannel(ch){ch?.close()},
+  storage:{from(bucket){if(bucket!=='v21-media')throw Error('wrong bucket');return {
+   info:path=>wrap(()=>info(path)),download:path=>wrap(async()=>{const b=await fetchLocal('/storage/v1/object/authenticated/ci-media-e5/'+path,true);f.downloads++;f.bytes+=b.size;return b})
+  }}},
+  rpc:(name,args={})=>wrap(async()=>{f.rpc.push({name,kind:args.p_kind||null});
+   if(name==='platform_account_context'){await user();return {allowed:true,account_class:'admin',account_id:account}}
+   if(name==='v0_admin_read'){
+    if(args.p_kind==='session'){await user();return {account_id:account,role:'admin'}}
+    if(args.p_kind==='directory'){
+     if(!await member())return {account_id:account,contacts:[]};
+     const m=(await messageRows()).at(-1);f.directoryCount=1;return {account_id:account,contacts:[{id:peer,display_name:'Hội thoại staging local',conversation_id:room,contact_group:'other',preview_text:m?.body||'',latest_at:m?new Date(m.created_at).toISOString():null,read_ack_supported:false,unread_count:0,has_unread:false}]}
+    }
+    if(args.p_kind==='thread'&&args.p_conversation_id===room)return {account_id:account,messages:await thread()};
+   }
+   if(args.p_conversation_id!==room)throw Error('wrong room');
+   if(name==='v0_admin_media')return {account_id:account,assets:await assets()};
+   if(name==='v0_admin_media_revisions'){
+    const permitted=new Set((await assets()).map(a=>a.storage_key));
+    const revisions=[];for(const path of args.p_keys){if(!permitted.has(path))continue;const rev=revision(await info(path));if(!rev.etag&&!rev.version)throw Error('missing storage revision');revisions.push({path,...rev})}
+    return {account_id:account,room,revisions};
+   }
+   if(name==='v0_admin_mark_seen'){if(!await member())throw {code:'42501',message:'permission denied'};return {account_id:account,conversation_id:room,last_read_at:new Date().toISOString(),unread_count:0}}
+   throw Error('unexpected fixture RPC');
+  },'rpc:'+name+':'+(args.p_kind||''))
+ })};
+}
+(async()=>{
+ const {key,tokens,users,accounts,room}=await read();
+ for(const engine of [chromium,webkit]){
+  const name=engine.name(),label='E5 Browser fixture '+name,browser=await engine.launch(),pages=[];
+  try{
+   for(let i=0;i<2;i++){
+    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    const conf={key,token:tokens[i],account:accounts[i],authUser:users[i],peer:accounts[1-i],room,label,origin};
+    const sdk='('+adapter.toString()+')('+JSON.stringify(conf)+');';
+    const p=await context.newPage();pages.push(p);const failures=[];p.on('pageerror',e=>failures.push({type:'pageerror',name:e.name,message:String(e.message).replace(/https?:\/\/\S+/g,'[url]').slice(0,180)}));p.on('requestfailed',r=>{const u=new URL(r.url());if(u.origin===origin||u.hostname==='cdn.jsdelivr.net')failures.push({type:'requestfailed',family:u.pathname.split('/').slice(1,4).join('/'),error:r.failure()?.errorText})});
+    await context.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
+     if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
+     if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
+     if(['blob:','data:'].includes(u.protocol))return r.continue();
+     return r.abort();
+    });
+    await context.routeWebSocket('**/*',ws=>{const u=new URL(ws.url());if(u.origin==='ws://127.0.0.1:54321'&&u.pathname==='/realtime/v1/websocket')ws.connectToServer();else ws.close()});
+    await p.goto(entry+'?live=1&cachecheck=1&metabatch=1&apicheck=1');
+    await p.locator('#contacts').getByText('Hội thoại staging local',{exact:true}).click().catch(async e=>{const d=await p.evaluate(()=>({secure:isSecureContext,live:document.querySelector('#app')?.dataset.liveChat,screen:document.querySelector('#app')?.dataset.screen,hidden:document.querySelector('#app')?.hidden,login:!document.querySelector('#liveLogin')?.hidden,mfa:!document.querySelector('#liveMfa')?.hidden,boot:!document.querySelector('#liveBoot')?.hidden,bootError:!!document.querySelector('[data-boot-error]'),contacts:document.querySelectorAll('#contacts .contact').length,sdk:typeof window.supabase,trace:window.__localStage?{trace:__localStage.trace.slice(-30),auth:__localStage.auth.slice(-30),rpc:__localStage.rpc.slice(-20),directoryCount:__localStage.directoryCount}:null}));console.error('LOCAL BOOT DIAGNOSTIC',name,i,JSON.stringify({d,failures:failures.slice(-12)}));throw e});
+    await p.waitForFunction(()=>window.__localStage?.ready&&document.querySelector('#app').dataset.screen==='chat'&&!document.querySelector('#composer').inert,null,{timeout:30000});
+   }
+   const {message_id}=await ask('commit',name);assert(/^[0-9a-f-]{36}$/.test(message_id));
+   const selector='[data-live-message-id="'+message_id+'"]';
+   const ready=p=>p.waitForFunction(s=>{const row=document.querySelector(s);return row&&row.querySelectorAll('[data-image-state=ready] img').length===2&&[...row.querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)},selector,{timeout:30000});
+   const stats=p=>p.evaluate(()=>({events:__localStage.events,downloads:__localStage.downloads,bytes:__localStage.bytes,durable:crmCacheStats().durableHits,writes:crmCacheStats().durableWrites}));
+   const proof=[];
+   for(const [i,p] of pages.entries()){
+    await p.bringToFront();
+    await p.waitForFunction(()=>__localStage.events>=3,null,{timeout:30000});
+    await ready(p);assert.equal(await p.locator(selector).count(),1);
+    await p.waitForFunction(()=>crmCacheStats().durableWrites>=2,null,{timeout:30000});
+    const before=await stats(p);assert.equal(before.events,3);assert.equal(before.downloads,2);assert(before.bytes>0);
+    await p.waitForFunction(({account,peer})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+account)||'null');return v?.screen==='chat'&&v.contact===peer},{account:accounts[i],peer:accounts[1-i]},{timeout:15000});
+    const t=Date.now();await p.reload();await ready(p);const after=await stats(p);
+    assert.equal(after.downloads,0);assert.equal(after.bytes,0);assert(after.durable>=2);assert.equal(await p.locator(selector).count(),1);
+    proof.push({events:before.events,coldDownloads:before.downloads,coldBytes:before.bytes,f5Ms:Date.now()-t,f5Downloads:after.downloads,f5Bytes:after.bytes,durableHits:after.durable});
+   }
+   assert((await ask('revoke',name)).revoked===true);
+   const b=pages[1];await b.bringToFront();
+   await b.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+   await b.waitForFunction(()=>!document.querySelector('#messages [data-live-message-id]')&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   await b.reload();await b.waitForFunction(()=>document.querySelector('#app').dataset.screen==='contacts'&&!document.querySelector('#contacts .contact'),null,{timeout:30000});
+   assert.equal(await b.locator(selector).count(),0);assert.equal((await stats(b)).downloads,0);assert.equal(await pages[0].locator(selector).count(),1);
+   assert((await ask('done',name,{sessions:proof,revokedHidden:true,otherSessionUnaffected:true})).ok===true);
+  }finally{await browser.close()}
+ }
+ console.log('FINISH');process.exit(0);
+})().catch(e=>{console.error('LOCAL RUNTIME FAIL',e?.name||'Error',String(e?.message||'').replace(/https?:\/\/\S+/g,'[url]').slice(0,300));process.exit(1)});
+""")
+e5_proc=None; e5_browser_paths=[]; e5_completed=set(); e5_current=None
+try:
+    subprocess.check_call(["node","--check",str(e5_browser_path)],cwd=root)
+    e5_proc=subprocess.Popen(["node",str(e5_browser_path)],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+    def e5_reply(obj):
+        e5_proc.stdin.write(json.dumps(obj)+"\n"); e5_proc.stdin.flush()
+    e5_reply(dict(key=KEY,tokens=[a2,b2],users=[a,b],accounts=[e5_admin,e5_contact],room=e5_room))
+    e5_commands=queue.Queue()
+    def e5_collect():
+        for line in e5_proc.stdout: e5_commands.put(line.strip())
+        e5_commands.put("EOF")
+    threading.Thread(target=e5_collect,daemon=True).start()
+    while True:
+        line=e5_commands.get(timeout=120)
+        if line=="FINISH":break
+        if line=="EOF":raise AssertionError("E5 browser exited before FINISH")
+        msg=json.loads(line); engine=msg["engine"]; action=msg["action"]
+        assert engine in ("chromium","webkit")
+        if action=="commit":
+            assert e5_current is None and engine not in e5_completed
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            client,_,manifest,blobs=e5_make(2)
+            batch=(client,"E5 Browser fixture "+engine,manifest,blobs)
+            e5_reserve(batch); e5_browser_paths.extend(m["storage_key"] for m in manifest)
+            e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
+            ack=e5_send(batch); assert e5_send(batch)==ack
+            assert e5_counts()==(before[0]+1,before[1]+2)
+            assert e5_effect_counts()==(effects[0]+6,effects[1]+2,effects[2],effects[3])
+            e5_current=engine; e5_reply(dict(message_id=ack["message"]["id"]))
+        elif action=="revoke":
+            assert e5_current==engine
+            sql("update public.ci_media_member set allowed=false,revision=revision+1 where actor="+q(b))
+            assert js("/rest/v1/ci_e5_sync_events",b2)==[]
+            e5_reply(dict(revoked=True))
+        elif action=="done":
+            assert e5_current==engine and engine not in e5_completed
+            e5_completed.add(engine); e5_current=None
+            print("LOCAL E5 BROWSER CACHE PASS "+engine+" "+json.dumps(msg["proof"]),flush=True)
+            sql("update public.ci_media_member set allowed=true,revision=revision+1")
+            e5_reply(dict(ok=True))
+        else:raise AssertionError("E5 unexpected browser protocol")
+    assert e5_completed=={"chromium","webkit"} and e5_proc.wait(timeout=15)==0
+finally:
+    if e5_proc is not None and e5_proc.poll() is None:e5_proc.terminate();e5_proc.wait(timeout=10)
+    e5_browser_path.unlink(missing_ok=True)
+    if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
+    assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+    print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+  OR coalesce(p->>'object_version','') IN ('','pending')
+  THEN RAISE EXCEPTION 'media_proof_mismatch'; END IF;
+  PERFORM 1 FROM storage.objects o WHERE o.id=(p->>'object_id')::uuid
+   AND o.bucket_id='ci-media-e5' AND o.name=a->>'storage_key' AND o.owner_id=auth.uid()::text
+   AND o.version=p->>'object_version' AND (to_jsonb(o)->>'archived_at') IS NULL AND NOT coalesce((to_jsonb(o)->>'is_delete_marker')::boolean,false)
+   AND split_part(lower(coalesce(o.metadata->>'mimetype','')),';',1)=a->>'mime_type'
+   AND coalesce((o.metadata->>'size')::bigint,(o.metadata->>'contentLength')::bigint,0)=(a->>'size_bytes')::bigint FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'media_object_version_conflict'; END IF;
+ END LOOP;
+ UPDATE ci_media_private.media_0v_ticket_e5 SET proof=p_proof WHERE actor=s.account_id AND client_id=p_client_id AND proof IS NULL;
+END;
+$attest_e6$;
+REVOKE ALL ON FUNCTION ci_media_private.attest_0v_media_e6(uuid,text,text,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
+-- No client may call either helper. Actual byte proof must originate from
+-- the trusted server, not metadata or client declarations. Storage transport,
+-- ticket-bound upload policy, least-privilege service binding and cleanup
+-- still require isolated acceptance before any deployment.
+
+""")
+for role in ("anon","authenticated"):
+    for signature in ("reserve_0v_media_e6(uuid,text,text,jsonb)","attest_0v_media_e6(uuid,text,text,jsonb,jsonb)"):
+        assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+signature)+",'execute')")=="f"
+print("LOCAL E6 PRIVATE ACL PASS",flush=True)
 e5_app=str(uuid.uuid4())
 sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
 def e5_counts():
