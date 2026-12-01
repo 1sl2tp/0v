@@ -56,8 +56,11 @@ function authority({withFile=false}={}){
 (async()=>{for(const engine of [chromium,webkit]){
  const browser=await engine.launch({headless:true});const server=authority();
  try{
-  const install=async (p,active=server)=>{
-   await p.exposeFunction('__fixtureRPC',active.rpc);await p.exposeFunction('__fixtureMedia',active.media);await p.exposeFunction('__fixtureDownload',active.download);
+  const install=async (p,active=server,metrics=null)=>{
+   await p.exposeFunction('__fixtureRPC',async(n,a)=>{if(metrics){if(n==='v0_admin_read'&&a.p_kind==='thread')metrics.thread++;if(n==='v0_admin_media_revisions')metrics.revisions++}return active.rpc(n,a)});
+   await p.exposeFunction('__fixtureMedia',active.media);
+   await p.exposeFunction('__fixtureDownload',async key=>{const bytes=await active.download(key);if(metrics&&key!=='fixture/report.csv'){metrics.downloads++;metrics.bytes+=bytes.length}return bytes});
+   if(metrics)await p.exposeFunction('__fixtureMetrics',()=>({...metrics}));
    await p.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
    await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
    await p.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -111,8 +114,9 @@ function authority({withFile=false}={}){
   const ca=await browser.newContext({viewport:{width:390,height:844}}),cb=await browser.newContext({viewport:{width:390,height:844}});
   try{
    const a=await ca.newPage(),b=await cb.newPage();
-   for(const [page,s] of [[a,'A'],[b,'B']]){
-    await install(page,sharedServer);
+   const metrics=()=>({thread:0,revisions:0,downloads:0,bytes:0}),ma=metrics(),mb=metrics();
+   for(const [page,s,m] of [[a,'A',ma],[b,'B',mb]]){
+    await install(page,sharedServer,m);
     await page.exposeFunction('__sharedSubmit',(id,body,images)=>intent.submit(s,id,body,images));
    }
    await a.exposeFunction('__sharedIssue',()=>intent.issue('A',target,'media',caption,manifest));
@@ -130,12 +134,22 @@ function authority({withFile=false}={}){
    const ackB=await submit(b),ackA=await submit(a);assert.deepEqual(ackA,ackB);
    assert.equal(ackB.ack.message.client_id,id);assert.equal(sharedServer.state.commits,1);assert.deepEqual(sharedServer.state.calls,['prepare','upload','upload','finish','prepare','finish']);
    for(const page of [a,b]){await page.evaluate(()=>fixtureWake());await canonical(page)}
-   const warmBefore=sharedServer.state.downloads;
-   for(const page of [a,b]){await page.evaluate(()=>{fixtureWake();fixtureWake()});await canonical(page)}
-   // F5 is explicit re-entry; measure bytes/downloads instead of claiming a
-   // cross-partition warm cache guarantee from this test-only identity port.
+   // E3c: distinguish repeated Realtime from reload; wait for the
+   // authoritative thread read rather than sampling an already-ready DOM.
+   const delta=(m,previous)=>Object.fromEntries(Object.keys(m).map(k=>[k,m[k]-previous[k]]));
+   const beforeA={...ma},beforeB={...mb};
+   for(const [page,prior] of [[a,beforeA],[b,beforeB]]){
+    await page.evaluate(()=>{fixtureWake();fixtureWake()});
+    await page.waitForFunction(async n=>(await window.__fixtureMetrics()).thread>n,prior.thread);
+    await canonical(page);
+   }
+   const realtimeA=delta(ma,beforeA),realtimeB=delta(mb,beforeB),beforeF5={...mb};
    await b.reload();await ready(b);await canonical(b);assert.equal(sharedServer.state.calls.length,6);
-   const warmDelta=sharedServer.state.downloads-warmBefore;
+   const f5B=delta(mb,beforeF5);
+   const warmDelta=realtimeA.downloads+realtimeB.downloads+f5B.downloads;
+   console.log('ACTION-ONCE-01 E3c CACHE '+engine.name()+' '+JSON.stringify({realtimeA,realtimeB,f5B}));
+   // Keep measured diagnostic separate from the existing full cache CI gate.
+   // Do not infer a cache failure cause from an incomplete SDK fixture.
    // Hold actual file download across 20 synthetic repeat events, then retry once.
    let releaseFile;sharedServer.state.fileHold=new Promise(r=>releaseFile=r);
    const file=a.getByRole('button',{name:'report.csv',exact:true});await file.click();

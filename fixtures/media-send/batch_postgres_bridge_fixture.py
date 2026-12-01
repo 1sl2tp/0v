@@ -99,6 +99,86 @@ class PgOwner(Owner):
         if self.read_error: raw["assets"].pop()
         return self._ack(batch,raw)
 
+
+# E3c: exercise the EXISTING Bridge + PgOwner transaction, not the E3b
+# JavaScript media mock. Two independently authenticated synthetic sessions.
+# Mirrors the observed production E6 session fence; no SQL migration or grant.
+class SharedIntentPgOwner(PgOwner):
+    def __init__(self,directory,n,offset):
+        super().__init__(directory,n,offset)
+        self.credentials={"fixture-A":uid(3),"fixture-B":uid(19)}
+        sql("insert into media_batch_fixture.membership values ("+
+            ",".join(map(q,(self.batch.account,uid(19),self.batch.room)))+
+            ",true) on conflict do nothing")
+    def resolve(self,credential,room):
+        if credential not in self.credentials: raise PermissionError("token")
+        session=self.credentials[credential]
+        allowed=sql("select allowed from media_batch_fixture.membership where actor="+q(self.batch.account)+
+                    " and session_id="+q(session)+" and room="+q(room))
+        return uid(20),dict(account=self.batch.account,auth_user=uid(20),session=session,
+            destination_room=room,role="admin",aal="aal2",identity_verified=True,
+            session_active=self.active,account_active=True,destination_member=allowed=="t",
+            destination_contact_active=True,anonymous=False,expires_ms=9999999,
+            authorization_revision=self.revision)
+    def recover_committed(self,credential,batch):
+        # Fixture-only canonical projection, NOT a production RPC. Never use
+        # the original session's bearer and never call a writer on recovery.
+        from general_auth_contract import validate_authorization
+        from general_batch_owner_contract import validate_ack
+        user,evidence=self.resolve(credential,batch.room)
+        validate_authorization(batch,evidence["session"],user,evidence,self.now)
+        # Current membership and immutable message + ordered assets in one
+        # read statement. No lookup by body alone; no outbox/receipt fallback.
+        raw=sql("select jsonb_build_object('message_id',m.id,'room',m.room,'account',m.actor,"+
+            "'client_id',m.client_id,'body',m.body,'assets',"+
+            "(select coalesce(jsonb_agg(jsonb_build_object('asset_id',a.asset_id,'position',a.position,"+
+            "'sha256',a.sha,'size',a.bytes,'mime',a.mime,'object_version',a.object_version) order by a.position),'[]') "+
+            "from media_batch_fixture.asset a where a.message_id=m.id)) "+
+            "from media_batch_fixture.message m join media_batch_fixture.membership p "+
+            "on p.actor=m.actor and p.room=m.room where p.allowed and p.session_id="+q(evidence["session"])+
+            " and m.actor="+q(batch.account)+" and m.room="+q(batch.room)+
+            " and m.client_id="+q(batch.client_id[3:])+" and m.body="+q(batch.body))
+        if not raw: return None
+        ack=self._ack(batch,json.loads(raw))
+        return validate_ack(batch,ack)
+
+def shared_intent_session_fence(directory):
+    o=SharedIntentPgOwner(directory,2,2200);b=o.batch;x=Bridge(o,lambda:o.now)
+    other=replace(b,session=uid(19));before=counts()
+    t=x.prepare(b,"fixture-A");o.attest(t)
+    require(o.recover_committed("fixture-B",other) is None,"uncommitted ACK")
+    # The same actor and key are insufficient to resume a session-bound ticket.
+    try: x.prepare(other,"fixture-B")
+    except (PermissionError,ValueError): pass
+    else: raise AssertionError("cross-session prepare accepted")
+    try: x.finish(t,"fixture-B")
+    except PermissionError: pass
+    else: raise AssertionError("cross-session finish accepted")
+    require(counts()==before,"denied session wrote rows")
+    o.read_error=True
+    try: x.finish(t,"fixture-A")
+    except ValueError: pass
+    else: raise AssertionError("lost canonical ACK not exercised")
+    require(counts()==(before[0]+1,before[1]+2,before[2]+1),"one canonical commit")
+    o.read_error=False
+    a=x.finish(t,"fixture-A")
+    try: x.finish(t,"fixture-B")
+    except PermissionError: pass
+    else: raise AssertionError("cross-session receipt accepted")
+    z=o.recover_committed("fixture-B",other)
+    require(a==z,"independent canonical read mismatch")
+    require(o.recover_committed("fixture-B",replace(other,body="changed")) is None,"wrong caption recovered")
+    try: o.recover_committed("fixture-B",replace(other,images=tuple(reversed(other.images))))
+    except ValueError: pass
+    else: raise AssertionError("wrong order recovered")
+    sql("update media_batch_fixture.membership set allowed=false where actor="+q(b.account)+
+        " and session_id="+q(other.session)+" and room="+q(b.room))
+    try: o.recover_committed("fixture-B",other)
+    except PermissionError: pass
+    else: raise AssertionError("revoked session recovered")
+    require(counts()==(before[0]+1,before[1]+2,before[2]+1),"recovery wrote duplicate")
+    print("ACTION-ONCE E3c PG BRIDGE PASS: two independent credentials; existing owner rejects cross-session prepare/finish/receipt; A exact retry and B authorized canonical read; one message, two assets, one event; revoked B denied")
+
 def run():
     require(os.environ.get("MEDIA_FIXTURE_CI")=="1","fixture only")
     require(sql("select current_database()")=="forward_fixture_ci","fixture database required")
@@ -134,5 +214,8 @@ def run():
         except PermissionError: pass
         else: raise AssertionError("revoked replay")
         print("PG BRIDGE PASS corrupt-second rollback, partial read/replay, revoked membership; outbox only, not live Realtime/cache")
+        # Previous negative test revokes room membership for A; restore only the disposable fixture.
+        sql("update media_batch_fixture.membership set allowed=true where actor="+q(uid(1))+" and session_id="+q(uid(3))+" and room="+q(uid(2)))
+        shared_intent_session_fence(tmp)
 
 if __name__=="__main__": run()
