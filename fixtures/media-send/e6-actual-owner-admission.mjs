@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
-export const sharedKey=()=>"0v:"+randomUUID().replace(/^(.{14})4/,"$18");
+export const sharedKey=()=>"0v:"+randomUUID().replace(/^(.{14})4/,(_,prefix)=>prefix+"8");
 export function buildAdmissionSQL(sourceDir){
  const read=(name,expected)=>{
   const b=readFileSync(sourceDir+"/docs/proposed-sql/"+name);
@@ -71,6 +71,10 @@ export function buildAdmissionSQL(sourceDir){
    THEN
     PERFORM 1 FROM auth.sessions x WHERE x.id=target AND x.user_id=auth.uid() AND x.aal::text='aal2' AND (x.not_after IS NULL OR x.not_after>clock_timestamp()) FOR SHARE;
     IF FOUND THEN
+     -- The target row lock may have waited past expiry; recheck both live sessions.
+     SELECT * INTO STRICT s FROM v21_private.resolve_0v_media_admin(p_room);
+     IF ad.expires_at<=clock_timestamp() OR NOT EXISTS(SELECT 1 FROM auth.sessions x WHERE x.id=target AND x.user_id=auth.uid() AND x.aal::text='aal2' AND (x.not_after IS NULL OR x.not_after>clock_timestamp()))
+     THEN RAISE EXCEPTION 'shared_target_expired' USING ERRCODE='42501'; END IF;
      UPDATE v21_private.media_0v_shared_intent SET holder=target WHERE actor=s.account_id AND client_id=p_client_id AND holder=s.auth_session_id;
      transferred:=true;
     END IF;
