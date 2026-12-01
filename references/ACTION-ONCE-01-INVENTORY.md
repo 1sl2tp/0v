@@ -1,0 +1,19 @@
+# ACTION-ONCE-01 inventory (v13.308 candidate)
+Source inventory at E2a: index.html has 20 direct click listener occurrences, 214 onClick property occurrences, 41 onclick assignments and 4 submit listeners, including synthetic labs. Counts are lexical occurrences, not proof of full coverage. Group by parent owner and action contract; do not wrap every Button blindly (native activation, repeatable navigation and input must remain functional).
+| Family | Existing owner/entry | Admission and state | Status |
+|---|---|---|---|
+| Financial text / normal text | sendText, DraftIsolation, composer submit, existing RPC | once approval; sync UI gate; durable text key, ACK, same-key retry | E2a candidate; F5 and tabs tests pending |
+| Caption + media send | sendOwnerMedia, mediaPending, prepare/upload/finish | once approval, existing batch key, bytes and atomic ACK | E1a; RAM-only batch across reload, durable gate pending |
+| Picker / paste / drop / remove | DraftMedia.ingest, Input, native picker | exact scoped byte dedup; remove and intentional new draft allowed; IME preserved | E1a browser PASS |
+| Read/receive/ACK/cache | LiveChatSnapshotPolicy, ReadStateController, delta/cache owners | canonical ID, revision and scope, coalesce requests; pending-vs-canonical ACK race needs trace | Existing partial; no new writer |
+| Load directory/thread | loadDirectory, fetchLiveSnapshot, navigationEpoch | latest valid scope, shared in-flight read, old visible content | Existing revision guards; inventory deeper joins pending |
+| Image/file/audio/video load | auditBlobCache.get/image, live asset materialize | shared cache/download promise, retry one operation; native playback repeatable | existing partial; regression needed |
+| Image viewer/export | MediaController viewerExport, save/share, Popup | single share promise; save native handoff lacks ACK, avoid repeat while handoff active | share E1a; save gate pending |
+| Copy/share/forward message | Message actions / sample actions | copy/share native user activation; forward live disabled, do not enable fake writer | pending; no production forward claim |
+| Navigation/search/filter/scroll | Main, Contact, Input, ScrollController | repeatable and latest intent wins, not permanent dedup | retain; KB4 |
+| Popup and confirmations | PopupController, Popup | single modal owner; opt-in once for irreversible confirmation | E1a financial only |
+| Callback/contact number | openCallback/readCallback | existing busy, session/room scope; dialer native | preserve, deeper regression pending |
+| Bill audit/OCR/receipt | fetchAudit, OCR owners, existing finance writer | no blind retries, per-bill idempotency and financial guards | read-only inventory; no modifications |
+| Account / MFA / refresh / F5 | getClient, connect, clear, ReleaseUpdater | scope revocation, no stale completion or automatic send | E2a text only; media and independent partition pending |
+| Demo/test labs and diagnostics | existing fixture controllers | isolate fixture, no production write | lexical inventory only |
+Release blocked until actual complete UI action map and required regressions, same-intent recovery for media, storage loss/corruption, separate device strategy and native proof. No change to financial SQL or receipt owner.

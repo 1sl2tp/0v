@@ -957,3 +957,6 @@ Parent: BillAuditList, CardController, existing Admin client. baseline(row) proj
 
 ## ACTION-ONCE-01 E1a candidate
 ActionController.claim(owner,key), busy(owner,key), release(lease) are scoped synchronous admission and token-identity cleanup only. Popup uses opt-in once confirmation; viewer uses native share lifecycle; DraftMedia retains exact byte dedup inside the current draft. Existing Button, Popup, Input, MediaController, text/media writer, receipt and cache owners remain authoritative. No geometry or keyboard writes. Durable recovery, cross-session identity, all other actions and E2/E4 remain open.
+
+### ActionController E2a (candidate)
+runText({account,contact,body,priorKey,priorAt,valid,sessionValid},execute) reserves existing or new key under scope lock before the sole existing RPC. execute(command,acknowledge) runs only for admitted key; acknowledge is called only after exact ACK validation. Outcomes busy/recent/conflict/full/unavailable/stale do not execute, caller retains draft and reports status. textPending(account,contact) returns metadata-only unresolved state after authorized directory. No cache, financial writer or keyboard ownership. Browser shared storage partition is the boundary; explicit F5 re-entry required. See ACTION-ONCE-01 rules and inventory.
