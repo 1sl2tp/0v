@@ -1075,6 +1075,58 @@ for role in ("anon","authenticated"):
     for signature in ("reserve_0v_media_e6(uuid,text,text,jsonb)","attest_0v_media_e6(uuid,text,text,jsonb,jsonb)"):
         assert sql("select has_function_privilege("+q(role)+","+q("ci_media_private."+signature)+",'execute')")=="f"
 print("LOCAL E6 PRIVATE ACL PASS",flush=True)
+# E6 ticket upload policy: exact CHAT candidate, remap only in disposable stack.
+sql("""
+-- MEDIA-SEND E6 — narrow Storage INSERT predicate candidate, NOT APPLIED.
+-- Prerequisites: E5 authority and ticket table; E6 reserve/attest.
+-- One boolean only; no public RPC, ticket data, writer, UPDATE or DELETE grant.
+-- Install the predicate under the reviewed trusted existing Storage policy owner.
+-- Before production, audit all existing INSERT policies for OR bypass and
+-- retain legacy CHAT behavior. Never expose v21_private through PostgREST.
+CREATE FUNCTION ci_media_private.can_upload_0v_ticket_e6(p_bucket text,p_path text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $upload_e6$
+DECLARE
+ t ci_media_private.media_0v_ticket_e5%rowtype; s record;
+BEGIN
+ IF p_bucket IS DISTINCT FROM 'ci-media-e5' OR auth.uid() IS NULL
+ OR p_path IS NULL OR p_path !~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}$'
+ OR (auth.jwt()->>'aal') IS DISTINCT FROM 'aal2'
+ THEN RETURN false; END IF;
+ -- First find exactly one uncommitted, unverified reservation. No data returned.
+ SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5 x
+ WHERE x.auth_user_id=auth.uid()
+ AND x.auth_session_id::text=auth.jwt()->>'session_id'
+ AND x.proof IS NULL AND x.receipt IS NULL AND x.expires_at>clock_timestamp()
+ AND x.manifest @> jsonb_build_array(jsonb_build_object('storage_key',p_path));
+ -- Resolve and lock authority before locking ticket, same order as E5 commit.
+ SELECT * INTO STRICT s FROM ci_media_private.resolve_0v_media_admin(t.room);
+ SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5 x
+ WHERE x.actor=s.account_id AND x.client_id=t.client_id
+ AND x.room=t.room AND x.contact_id=s.contact_id
+ AND x.auth_user_id=auth.uid() AND x.auth_session_id=s.auth_session_id
+ AND x.actor_version=(SELECT version FROM ci_media_private.e5_accounts WHERE id=s.account_id)
+ AND x.contact_version=(SELECT version FROM ci_media_private.e5_accounts WHERE id=s.contact_id)
+ AND x.proof IS NULL AND x.receipt IS NULL AND x.expires_at>clock_timestamp()
+ AND x.manifest @> jsonb_build_array(jsonb_build_object('storage_key',p_path))
+ FOR SHARE;
+ RETURN true;
+EXCEPTION WHEN insufficient_privilege OR no_data_found OR too_many_rows THEN
+ RETURN false;
+END;
+$upload_e6$;
+REVOKE ALL ON FUNCTION ci_media_private.can_upload_0v_ticket_e6(text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION ci_media_private.can_upload_0v_ticket_e6(text,text) TO authenticated;
+-- Proposed INSERT only, subject to existing policy audit; NOT APPLIED.
+CREATE POLICY media_0v_ticket_insert_e6 ON storage.objects FOR INSERT TO authenticated
+WITH CHECK (bucket_id='ci-media-e5' AND ci_media_private.can_upload_0v_ticket_e6(bucket_id,name));
+-- Storage MIME/length/hash/dimensions and object version are still verified
+-- by the trusted byte verifier before attestation and canonical commit.
+-- No direct ticket read or write grant; no upsert, overwrite or deletion.
+
+""")
+assert sql("select has_function_privilege('anon','ci_media_private.can_upload_0v_ticket_e6(text,text)','execute')")=="f"
+assert sql("select has_function_privilege('authenticated','ci_media_private.can_upload_0v_ticket_e6(text,text)','execute')")=="t"
+
 e5_app=str(uuid.uuid4())
 sql("insert into ci_media_private.e5_app_session values("+",".join(map(q,(e5_app,e5_admin,e5_verified["session_id"])))+")")
 def e5_counts():
@@ -1099,13 +1151,30 @@ def e5_reserve(batch,legacy=False):
         stmt+="if "+call+" is distinct from "+call+" then raise exception 'reserve_replay_changed'; end if; "
         conflict="ci_media_private.reserve_0v_media_e6("+",".join(map(q,(e5_room,client,body+" changed",json.dumps(manifest))))+")"
         stmt+="begin perform "+conflict+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_ticket_scope_or_manifest_conflict' then raise; end if; end; "
-    for m in manifest:
-        stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
+    if legacy:
+        # Existing legacy-only test policy; strict E6 must use private ticket exclusively.
+        for m in manifest:
+            stmt+="insert into public.ci_media_ticket(path,actor,sha,size,mime) values("+",".join(map(q,(m["storage_key"],a,m["content_hash"],m["size_bytes"],m["mime_type"])))+"); "
     sql(stmt+"end $reserve$; commit;")
 def e5_attest(batch,legacy=False):
     client,body,manifest,blobs=batch; proofs=[]
     for m,data in zip(manifest,blobs):
         path=m["storage_key"]
+        if not legacy:
+            assert sql("select count(*) from public.ci_media_ticket where path="+q(path))=="0"
+            obj="/storage/v1/object/ci-media-e5/"+path
+            req(obj,a1,"POST",data,m["mime_type"],deny=True)
+            req(obj,b2,"POST",data,m["mime_type"],deny=True)
+            if len(manifest)==1:
+                ticket_where=" where actor="+q(e5_admin)+" and client_id="+q(client)
+                expiry=sql("select expires_at::text from ci_media_private.media_0v_ticket_e5"+ticket_where)
+                sql("update ci_media_private.media_0v_ticket_e5 set expires_at=clock_timestamp()-interval '1 second'"+ticket_where)
+                try: req(obj,a2,"POST",data,m["mime_type"],deny=True)
+                finally: sql("update ci_media_private.media_0v_ticket_e5 set expires_at="+q(expiry)+ticket_where)
+                sql("update ci_media_private.e5_accounts set version=version+1 where id="+q(e5_contact))
+                try: req(obj,a2,"POST",data,m["mime_type"],deny=True)
+                finally: sql("update ci_media_private.e5_accounts set version=version-1 where id="+q(e5_contact))
+                print("LOCAL E6 UPLOAD EXPIRED/REVISION DENIED",flush=True)
         req("/storage/v1/object/ci-media-e5/"+path,a2,"POST",data,m["mime_type"])
         req("/storage/v1/object/ci-media-e5/"+path,a2,"PUT",data+b"changed",m["mime_type"],deny=True)
         ident="select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(a)
@@ -1119,6 +1188,7 @@ def e5_attest(batch,legacy=False):
         changed=[dict(p) for p in proofs]; changed[0]["object_version"]="changed"
         bad="ci_media_private.attest_0v_media_e6("+",".join(map(q,(e5_room,client,body,json.dumps(manifest),json.dumps(changed))))+")"
         sql("begin; "+e5_context(e5_verified)+" do $attest$ begin begin perform "+bad+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_object_version_conflict' then raise; end if; end; perform "+call+"; perform "+call+"; begin perform "+bad+"; raise exception 'unexpected_success'; exception when raise_exception then if SQLERRM<>'media_proof_conflict' then raise; end if; end; end $attest$; commit;")
+        print("LOCAL E6 TICKET UPLOAD PASS n="+str(len(manifest))+" no public ticket",flush=True)
         print("LOCAL E6 RESERVE/ATTEST PASS n="+str(len(manifest)),flush=True)
 def e5_call(batch,legacy=False):
     client,body,manifest,_=batch
@@ -1484,7 +1554,12 @@ def e5_effect_counts():
 e5_paths=[]
 try:
     for n in range(1,9):
-        batch=e5_make(n); e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
+        batch=e5_make(n)
+        if n==1:
+            m=batch[2][0]
+            req("/storage/v1/object/ci-media-e5/"+m["storage_key"],a2,"POST",batch[3][0],m["mime_type"],deny=True)
+            print("LOCAL E6 UPLOAD NO TICKET DENIED",flush=True)
+        e5_reserve(batch); e5_paths.extend(m["storage_key"] for m in batch[2])
         e5_expect("unverified-"+str(n),batch,"media_proof_required")
         e5_attest(batch); before=e5_counts(); effects=e5_effect_counts()
         with ThreadPoolExecutor(max_workers=2) as ex:
