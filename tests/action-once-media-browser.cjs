@@ -122,7 +122,7 @@ function authority({withFile=false}={}){
    }
    await a.exposeFunction('__sharedIssue',()=>intent.issue('A',target,'media',caption,manifest));
    await a.exposeFunction('__sharedHandoff',(id,recipient)=>intent.handoff('A',id,recipient));
-   await a.goto(origin+'?live=1');await open(a);await b.goto(origin+'?live=1');await open(b);
+   await a.goto(origin+'?live=1&cachecheck=1');await open(a);await b.goto(origin+'?live=1&cachecheck=1');await open(b);
    await a.evaluate(()=>localStorage.setItem('fixture-partition','A'));assert.equal(await b.evaluate(()=>localStorage.getItem('fixture-partition')),null);
    const id=await a.evaluate(()=>window.__sharedIssue());
    const submit=(page,body=caption,images=manifest)=>page.evaluate(({id,body,images})=>window.__sharedSubmit(id,body,images),{id,body,images});
@@ -138,7 +138,8 @@ function authority({withFile=false}={}){
    // E3c: distinguish repeated Realtime from reload; wait for the
    // authoritative thread read rather than sampling an already-ready DOM.
    const delta=(m,previous)=>Object.fromEntries(Object.keys(m).map(k=>[k,m[k]-previous[k]]));
-   const stats=page=>page.evaluate(()=>window.crmCacheStats());
+   const stats=page=>page.evaluate(()=>typeof window.crmCacheStats==='function'?window.crmCacheStats():{diagnosticUnavailable:true,url:location.href});
+   for(const page of [a,b])assert.equal(await page.evaluate(()=>typeof window.crmCacheStats),'function','enable existing cachecheck diagnostic');
    const persisted=async page=>{await page.waitForFunction(()=>{const s=window.crmCacheStats?.();return !!s&&s.durableWrites+s.durableWriteErrors>=2},{},{timeout:30000}).catch(async e=>{console.error('E3d cache persistence blocker',engine.name(),await stats(page));throw e});const s=await stats(page);assert(s.durableWrites>=2&&s.durableWriteErrors===0,JSON.stringify(s));return {writes:s.durableWrites,errors:s.durableWriteErrors,hits:s.durableHits}};
    const persistedA=await persisted(a),persistedB=await persisted(b);
    const beforeA={...ma},beforeB={...mb};
