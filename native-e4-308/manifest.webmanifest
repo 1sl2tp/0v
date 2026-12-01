@@ -1,0 +1,11 @@
+{
+  "id": "./native-308-e3k",
+  "name": "0v v13.308 TEST ONLY",
+  "short_name": "0v TEST 308",
+  "lang": "vi",
+  "start_url": "./?live=1&cachecheck=1",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff"
+}
