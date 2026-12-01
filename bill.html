@@ -2888,7 +2888,7 @@ const DraftIsolation=(()=>{
  const canonical=value=>String(value||'').normalize('NFC').replace(/\r\n?/g,'\n');
  function classify(value){
   const body=canonical(value);
-  const debt=(body.match(/(?:^|\n)[\s*#>•✅📌]*(?:đối chiếu công nợ|báo cáo công nợ|xác nhận đã thu tiền|xác nhận thu tiền|thông báo công nợ|tổng hợp công nợ)\b/giu)||[]).length;
+  const debt=(body.match(/(?:^|\n)[\s*#>•✅📌]*(?:đối chiếu công nợ|báo cáo công nợ|xác nhận đã thu tiền|xác nhận thu tiền|thông báo công nợ|tổng hợp công nợ)(?=\s|[·:–—-]|$)/giu)||[]).length;
   const balances=(body.match(/(?:^|\n)\s*(?:công nợ còn lại|số dư công nợ|công nợ cuối kỳ)\s*:/giu)||[]).length;
   const notice=/(?:^|\n)[\s*#>•📢]*(?:thông báo giá|báo giá hôm nay|thông báo khuyến mãi)/iu.test(body);
   const financial=debt>0||balances>0;
