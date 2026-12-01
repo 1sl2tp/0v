@@ -85,7 +85,7 @@ const sdk='('+function(c){
   // E2a: the intercepted SDK backend persists across reloads and same-origin tabs, never production.
   await page.waitForFunction(()=>document.querySelector('#composer .send')?.getAttribute('aria-busy')!== 'true');
   const f5Body='Tin mẫu kiểm tra F5';
-  await draft.fill(f5Body);await page.evaluate(()=>window.fixture.holdNext=true);await submit();
+  await draft.fill(f5Body);await page.evaluate(()=>{delete window.fixture.release;window.fixture.holdNext=true});await submit();
   await page.waitForFunction(()=>typeof window.fixture.release==='function');
   const f5Attempt=(await calls()).at(-1);assert.equal(await page.evaluate(()=>fixture.commits),3);
   await page.reload();
