@@ -83,3 +83,5 @@ jobs:
           node "$stage/test.mjs"
           sed -e 's|npm:pngjs@7.0.0|pngjs|' -e 's|npm:jpeg-js@0.4.4|jpeg-js|' fixtures/media-send/e6-handler-admission-candidate.mjs > "$stage/handler.node.mjs"
           E6_ADMISSION_CANDIDATE=1 node "$stage/test.mjs"
+          PGPASSWORD=fixture_only psql -h 127.0.0.1 -U postgres -d forward_fixture_ci -X -v ON_ERROR_STOP=1 -f fixtures/media-send/e6-owner-rpc-fixture.sql
+          E6_ADMISSION_CANDIDATE=1 E6_DB_OWNER=1 node "$stage/test.mjs"

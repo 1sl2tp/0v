@@ -12,15 +12,18 @@ const q=s=>"'"+String(s).replaceAll("'","''")+"'";
 assert.equal(process.env.MEDIA_FIXTURE_CI,"1");assert.equal(sql("select current_database()"),"forward_fixture_ci");
 const actor=randomUUID(),room=randomUUID(),user=randomUUID(),A=randomUUID(),B=randomUUID(),client="0v:"+randomUUID(),body="E6 isolated owner";
 const origin="https://1sl2tp.github.io",base="https://e6-fixture.invalid",service="fixture-service",objectStore=new Map(),calls=[];
-const token=s=>["fixture",Buffer.from(JSON.stringify({sub:user,session_id:s,role:"authenticated",aal:"aal2",exp:Math.floor(Date.now()/1000)+600})).toString("base64url"),"fixture"].join(".");
+const token=s=>["fixture",Buffer.from(JSON.stringify({sub:user,session_id:s,role:"authenticated",aal:"aal2",is_anonymous:false,exp:Math.floor(Date.now()/1000)+600})).toString("base64url"),"fixture"].join(".");
 const tokens=new Map([[token(A),A],[token(B),B]]);const bearer=s=>[...tokens].find(x=>x[1]===s)[0];
 const png=new PNG({width:16,height:24});png.data.fill(123);const bytes=PNG.sync.write(png);
 const images=[0,1].map(()=>({id:randomUUID(),sha256:createHash("sha256").update(bytes).digest("hex"),size:bytes.length,mime:"image/png",width:16,height:24}));
 const manifest=images.map(x=>({asset_id:x.id,sha256:x.sha256,size:x.size,mime:x.mime}));
 const candidate=process.env.E6_ADMISSION_CANDIDATE==="1";
+const dbOwner=process.env.E6_DB_OWNER==="1";
 const fullManifest=images.map((x,i)=>({id:x.id,kind:"image",storage_key:actor+"/"+room+"/"+x.id,mime_type:x.mime,size_bytes:x.size,content_hash:x.sha256,width_px:x.width,height_px:x.height,sort_index:i}));
 const path=x=>actor+"/"+room+"/"+x.id;
 for(const session of [A,B])sql("insert into media_batch_fixture.membership values("+[actor,session,room].map(q).join(",")+",true)");
+if(dbOwner){sql("insert into media_batch_fixture.e6_scope values("+[actor,room,randomUUID()].map(q).join(",")+",1,1)");for(const s of [A,B])sql("insert into media_batch_fixture.e6_session values("+[s,actor,user,"aal2"].map(q).join(",")+",clock_timestamp()+interval '15 minutes')");}
+const rpcSQL=(p,role="e6_fixture_rpc_service")=>JSON.parse(sql("set role "+role+"; select media_batch_fixture.v21_media_owner_e6("+[p.p_action,JSON.stringify(p.p_verified_claims),p.p_room,p.p_client_id,p.p_body,p.p_manifest==null?null:JSON.stringify(p.p_manifest),p.p_proof==null?null:JSON.stringify(p.p_proof),p.p_path].map(x=>x==null?"null":q(x)).join(",")+")"));
 const count=()=>["message","asset","event"].map(t=>Number(sql("select count(*) from media_batch_fixture."+t)));
 const before=count();
 const current=s=>sql("select allowed from media_batch_fixture.membership where actor="+q(actor)+" and room="+q(room)+" and session_id="+q(s))==="t";
@@ -38,11 +41,13 @@ const makeTransport=()=>async(url,init)=>{
  if(u.pathname==="/auth/v1/user"){const s=tokens.get(auth?.slice(7));return s&&current(s)?reply(200,{id:user}):reply(401,{})}
  assert.equal(auth,"Bearer "+service);
  if(u.pathname.startsWith("/storage/v1/object/authenticated/v21-media/")){
-  const data=objectStore.get(u.pathname.split("/v21-media/")[1]);storageReads++;if(data&&identityRace===u.pathname.split("/v21-media/")[1]){data.version="changed-"+randomUUID();identityRace=null}return data?new Response(data.bytes):reply(404,{});
+  const data=objectStore.get(u.pathname.split("/v21-media/")[1]);storageReads++;if(data&&identityRace===u.pathname.split("/v21-media/")[1]){data.version="changed-"+randomUUID();if(dbOwner)sql("update media_batch_fixture.e6_object set object_version="+q(data.version)+" where storage_key="+q(identityRace));identityRace=null}return data?new Response(data.bytes):reply(404,{});
  }
  assert.equal(u.pathname,"/rest/v1/rpc/v21_media_owner_e6");
  const p=JSON.parse(init.body),s=p.p_verified_claims.session_id;
- calls.push([p.p_action,s]);if(p.p_verified_claims.sub!==user||!current(s)||p.p_room!==room)return reply(403,{});
+ calls.push([p.p_action,s]);
+ if(dbOwner){try{const result=rpcSQL(p);if(p.p_action==="finish"&&loseAck){loseAck=false;return reply(503,{})}return reply(200,result)}catch{return reply(403,{})}}
+ if(p.p_verified_claims.sub!==user||!current(s)||p.p_room!==room)return reply(403,{});
  if(p.p_action==="scope")return reply(200,{account:actor,session:s,contact:randomUUID()});
  if(p.p_client_id!==client)return reply(403,{});
  // Test-only RPC adapter. Actual PG commit enforces admission independently.
@@ -113,10 +118,12 @@ try{
   assert.equal((await run(A,"issue",{...prep,verified_claims:{role:"service_role"}})).status,400);
  }
  assert.equal((await run(B,"prepare",prep)).status,403);
+ if(dbOwner){const claim=JSON.parse(Buffer.from(bearer(A).split(".")[1],"base64url").toString());const req={p_action:"scope",p_verified_claims:claim,p_room:room};assert.throws(()=>rpcSQL(req,"e6_fixture_untrusted"));assert.throws(()=>rpcSQL({...req,p_verified_claims:{...claim,aal:"aal1"}}));assert.throws(()=>rpcSQL({...req,p_verified_claims:{...claim,exp:1}}));sql("update media_batch_fixture.e6_session set aal='aal1' where session_id="+q(A));assert.equal((await run(A,"issue",prep)).status,403);sql("update media_batch_fixture.e6_session set aal='aal2' where session_id="+q(A));}
  const issued=await lifecycle(A,"issue_intent",{p_body:body,p_manifest:fullManifest});assert.equal(issued.status,200);assert.equal((await issued.json()).client_id,client);
  assert.equal((await lifecycle(A,"issue_intent",{p_body:body,p_manifest:fullManifest})).status,403);
  assert.equal((await run(B,"prepare",prep)).status,403);assert.equal(loadTicket(),null);
  const foreign=await lifecycle(A,"handoff_intent",{p_manifest:{target_session:randomUUID()}});assert.equal((await foreign.json()).transferred,false);
+ if(dbOwner){sql("update media_batch_fixture.e6_session set aal='aal1' where session_id="+q(B));assert.equal((await (await lifecycle(A,"handoff_intent",{p_manifest:{target_session:B}})).json()).transferred,false);sql("update media_batch_fixture.e6_session set aal='aal2' where session_id="+q(B));}
  const grant=await lifecycle(A,"handoff_intent",{p_manifest:{target_session:B}});assert.equal((await grant.json()).transferred,true);
  assert.equal((await run(A,"prepare",prep)).status,403);assert.deepEqual(count(),before);
  // Expired or changed full manifest must not consume the unclaimed admission.
@@ -124,11 +131,12 @@ try{
  assert.equal((await run(B,"prepare",prep)).status,403);assert.equal(loadTicket(),null);
  sql("update media_batch_fixture.intent_admission set issue_expires_at=clock_timestamp()+interval '15 minutes' where "+key);
  assert.equal((await run(B,"prepare",{...prep,images:[{...images[0],width:17},images[1]]})).status,403);assert.equal(loadTicket(),null);
+ if(dbOwner){sql("update media_batch_fixture.e6_scope set contact_version=2 where actor="+q(actor));assert.equal((await run(B,"prepare",prep)).status,403);assert.equal(loadTicket(),null);sql("update media_batch_fixture.e6_scope set contact_version=1 where actor="+q(actor));}
  const response=await run(B,"prepare",prep);assert.equal(response.status,200);assert.deepEqual((await response.json()).paths,images.map(path));
  assert.equal(sql("select claimed from media_batch_fixture.intent_admission where "+key),"t");
  const late=await lifecycle(A,"handoff_intent",{p_manifest:{target_session:B}});assert.equal((await late.json()).transferred,false);
  assert.equal((await run(A,"finish",fin)).status,403);
- for(const x of images)objectStore.set(path(x),{id:randomUUID(),version:"fixture-"+randomUUID(),bytes});
+ for(const x of images){const o={id:randomUUID(),version:"fixture-"+randomUUID(),bytes};objectStore.set(path(x),o);if(dbOwner)sql("insert into media_batch_fixture.e6_object values("+[path(x),o.id,o.version,user].map(q).join(",")+")");}
  restart();assert.equal(loadTicket().session_id,B);assert.equal(loadTicket().proof,null);
  // Bad second object must leave no message, proof or partial verification.
  const second=objectStore.get(path(images[1]));second.bytes=Buffer.from(bytes);second.bytes[second.bytes.length-1]^=1;
@@ -147,6 +155,7 @@ try{
  assert.deepEqual(JSON.parse(sql("select jsonb_agg(asset_id order by position) from media_batch_fixture.asset where message_id="+q(ack.message.id))),images.map(x=>x.id));
  assert.equal((await run(A,"finish",fin)).status,403);
  assert.equal((await run(B,"prepare",{...prep,body:"wrong"})).status,403);
+ if(dbOwner){sql("update media_batch_fixture.e6_scope set actor_version=2 where actor="+q(actor));assert.equal((await run(B,"finish",fin)).status,403);sql("update media_batch_fixture.e6_scope set actor_version=1 where actor="+q(actor));console.log("ACTION-ONCE E3j PG OWNER RPC PASS: service-only role, AAL2 claim + session, target session, revision fence, atomic issue/claim/ticket, durable full ACK; synthetic Auth only");}
  sql("update media_batch_fixture.membership set allowed=false where actor="+q(actor)+" and session_id="+q(B)+" and room="+q(room));
  assert.equal((await run(B,"finish",fin)).status,401);assert.deepEqual(count(),before.map((n,i)=>n+[1,2,1][i]));
  assert(calls.filter(([a,s])=>a==="finish"&&s===B).length===2);
