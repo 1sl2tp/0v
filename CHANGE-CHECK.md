@@ -1375,3 +1375,7 @@ MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static shared
 
 ## v13.303 candidate — MEDIA-DRAFT-02 / MEDIA-SEND-01
 - Reconcile #276 e9fc84a with accepted main 86f9150 (v13.302 public verified). Preserve #343 viewer/export/zoom, release-v13.302 bytes, exact four KB regions and all existing SQL/ledger. Carry prior draft ingestion and browser traces without relaxing thresholds. Candidate is not production send; no public endpoint, grant, credential or deployment added. Exact-head 7 workflow results and native E4 pending. Prior Pages proof now v13.302. Rollback v13.302.
+
+
+### UI-DESIGN-SYSTEM-01 — v13.307 synchronized on published MEDIA-SEND v13.306
+- Main d4d9f30 v13.306 verified public; exact b98f2ad CI7/7 and staging f2383ff 16/16, caption guard + ACK/retry/cache verified. Apply only four UI CSS hunks and three matching browser audit hunks from #348 45a1006: equal-width filter cells, neutral room Surface, neutral directory rail, dark selected pill with accessible fallback. Preserve KB4, DraftIsolation and sendText/sendOwnerMedia source byte-for-byte; no new backend writer, SQL/ledger changes. Candidate requires fresh exact-head CI including media fixture/snapshot and device gate as applicable; rollback v13.306.

@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.306)
+## 00. Chỉ mục rule đang có hiệu lực (v13.307)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2330,3 +2330,7 @@ MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static shared
 
 ### MEDIA-SEND-01 / DRAFT-ISOLATION-01 v13.306
 - v13.305 #349 public verified 77d1be7. Integrate exact text guard plus same isolation policy before media prepare/upload. Confirm exact owner/contact/room/epoch/caption and attachment selection; pending retry immutable. KB4 4/4 exact. Fresh CI required; no SQL/ledger or production change.
+
+
+### UI-DESIGN-SYSTEM-01 — v13.307 synchronized on published MEDIA-SEND v13.306
+- Main d4d9f30 v13.306 verified public; exact b98f2ad CI7/7 and staging f2383ff 16/16, caption guard + ACK/retry/cache verified. Apply only four UI CSS hunks and three matching browser audit hunks from #348 45a1006: equal-width filter cells, neutral room Surface, neutral directory rail, dark selected pill with accessible fallback. Preserve KB4, DraftIsolation and sendText/sendOwnerMedia source byte-for-byte; no new backend writer, SQL/ledger changes. Candidate requires fresh exact-head CI including media fixture/snapshot and device gate as applicable; rollback v13.306.
