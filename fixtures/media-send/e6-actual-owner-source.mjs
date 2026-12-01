@@ -11,25 +11,44 @@ const db=new URL(process.env.DB_URL);
 assert.equal(db.hostname,"127.0.0.1");assert.equal(db.port,"54322");assert.equal(db.pathname,"/postgres");
 const env={...process.env};for(const k of Object.keys(env))if(k.startsWith("PG"))delete env[k];
 function sql(s){return execFileSync("psql",[db.href,"-X","-qAt","-v","ON_ERROR_STOP=1"],{input:s,encoding:"utf8",env,stdio:["pipe","pipe","pipe"]}).trim()}
+// Local container bootstrap only: existing storage schema belongs to Supabase, not postgres.
+// No permission changes in hosted DBs, no auth/anon/service grants, no production connection.
+const localContainer=process.env.LOCAL_DB_CONTAINER;
+assert.match(localContainer,/^supabase_db_0v-local-auth$/);
+assert.equal(execFileSync("docker",["ps","--filter","name=^/"+localContainer+"$","--format","{{.Names}}"],{encoding:"utf8"}).trim(),localContainer);
+const adminSql=s=>execFileSync("docker",["exec","-i","-e","PGPASSWORD",localContainer,"psql","-U","supabase_admin","-d","postgres","-X","-qAt","-v","ON_ERROR_STOP=1"],{input:s,encoding:"utf8",env:{...env,PGPASSWORD:decodeURIComponent(db.password)},stdio:["pipe","pipe","pipe"]}).trim();
+assert.equal(adminSql("select current_user||\x27/\x27||current_database()"),"supabase_admin/postgres");
 const q=x=>x==null?"NULL":"'"+String(x).replaceAll("'","''")+"'";
 assert.equal(sql("select current_database()"),"postgres");
 assert.equal(sql("select to_regclass('public.v21_messages') is null"),"t");
 const actual=await setupActualAuth();
 const {user,A,B}=actual,actor=randomUUID(),peer=randomUUID(),room=randomUUID(),client="0v:"+randomUUID();
 assert.equal(sql("select count(*) from auth.sessions where user_id="+q(user)+" and id in ("+q(A)+","+q(B)+") and aal::text='aal2'"),"2");
-sql(`
-create schema v21_private;
-create table public.v21_accounts(id uuid primary key,auth_user_id uuid,role text not null,version int not null default 1,deleted_at timestamptz,locked_at timestamptz);
-create table public.v21_conversations(id uuid primary key,member_a uuid not null references public.v21_accounts,member_b uuid not null references public.v21_accounts);
-create table public.v21_messages(id uuid primary key default gen_random_uuid(),conversation_id uuid not null references public.v21_conversations,sender_account_id uuid not null references public.v21_accounts,client_id text not null,body text not null,created_at timestamptz not null default now(),updated_at timestamptz not null default now(),deleted_at timestamptz,version int not null default 1,constraint v21_messages_sender_account_id_client_id_key unique(sender_account_id,client_id));
-create table public.v21_media_assets(id uuid primary key,conversation_id uuid not null references public.v21_conversations,message_id uuid not null references public.v21_messages,owner_account_id uuid not null references public.v21_accounts,kind text not null,file_name text,mime_type text not null,size_bytes bigint not null,duration_ms int,storage_key text not null unique,content_hash text,width_px int,height_px int,sort_index int not null,created_at timestamptz not null default now(),updated_at timestamptz not null default now(),deleted_at timestamptz,version int not null default 1);
--- Minimal production-shaped test data; no actual customer records or writer stub.
+adminSql(`
+-- Only initialize disposable Storage metadata when the local Storage service is excluded.
 create schema if not exists storage;
 create table if not exists storage.buckets(id text primary key,name text not null,public boolean default false);
 create table if not exists storage.objects(id uuid primary key,bucket_id text not null references storage.buckets,name text not null,owner_id text,version text,metadata jsonb);
 alter table storage.objects add column if not exists archived_at timestamptz;
 alter table storage.objects add column if not exists is_delete_marker boolean not null default false;
 insert into storage.buckets(id,name,public) values('v21-media','v21-media',false) on conflict(id) do nothing;
+-- postgres is the original SQL owner. Give only the disposable owner/setup role metadata access.
+grant usage on schema storage to postgres;
+grant select,insert,update on storage.objects to postgres;
+`);
+console.log("LOCAL STORAGE BOOTSTRAP PASS: fixture owner metadata access only; no application role grants");
+sql(`
+create schema v21_private;
+create table public.v21_accounts(id uuid primary key,auth_user_id uuid,role text not null,version int not null default 1,deleted_at timestamptz,locked_at timestamptz);
+create table public.v21_conversations(id uuid primary key,member_a uuid not null references public.v21_accounts,member_b uuid not null references public.v21_accounts);
+create table public.v21_messages(id uuid primary key default gen_random_uuid(),conversation_id uuid not null references public.v21_conversations,sender_account_id uuid not null references public.v21_accounts,client_id text not null,body text not null,created_at timestamptz not null default now(),updated_at timestamptz not null default now(),deleted_at timestamptz,version int not null default 1,constraint v21_messages_sender_account_id_client_id_key unique(sender_account_id,client_id));
+create table public.v21_media_assets(id uuid primary key,conversation_id uuid not null references public.v21_conversations,message_id uuid not null references public.v21_messages,owner_account_id uuid not null references public.v21_accounts,kind text not null,file_name text,mime_type text not null,size_bytes bigint not null,duration_ms int,storage_key text not null unique,content_hash text,width_px int,height_px int,sort_index int not null,created_at timestamptz not null default now(),updated_at timestamptz not null default now(),deleted_at timestamptz,version int not null default 1);
+-- Public fixture tables are private to the owner even in the disposable DB.
+alter table public.v21_accounts enable row level security;
+alter table public.v21_conversations enable row level security;
+alter table public.v21_messages enable row level security;
+alter table public.v21_media_assets enable row level security;
+revoke all on public.v21_accounts,public.v21_conversations,public.v21_messages,public.v21_media_assets from public,anon,authenticated,service_role;
 -- Test-only observer, not an outbox or a writer of canonical rows.
 create table v21_private.fixture_message_insert_observer(message_id uuid primary key);
 create function v21_private.fixture_observe_insert() returns trigger language plpgsql as $$ begin insert into v21_private.fixture_message_insert_observer values(new.id);return new;end $$;
@@ -66,7 +85,7 @@ globalThis.fetch=async(url,init)=>{
  if(u.pathname.startsWith("/storage/v1/object/authenticated/v21-media/")){reads++;const b=store.get(u.pathname.split("/v21-media/")[1]);return b?new Response(b):reply(404,{})}
  assert.equal(u.pathname,"/rest/v1/rpc/v21_media_owner_e6");
  const p=JSON.parse(init.body);
- try{const x=rpc(p);if(p.p_action==="finish"&&loseAck){loseAck=false;return reply(503,{})}return reply(200,x)}catch(e){return reply(403,{})}
+ try{const x=rpc(p);if(p.p_action==="finish"&&loseAck){loseAck=false;return reply(503,{})}return reply(200,x)}catch(e){const msg=String(e.stderr||"").split("\n").find(x=>x.startsWith("ERROR:"));console.log("OWNER RPC",p.p_action,msg?.replace(/[^a-zA-Z0-9_ :.-]/g,"").slice(0,160)||"denied");return reply(403,{})}
 };
 let handler=createHandler({base,service,origin});
 const run=(token,route,p)=>handler(new Request(base+"/functions/v1/v21-media-owner-e6/"+route,{method:"POST",headers:{Origin:origin,Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(p)}));
@@ -92,7 +111,7 @@ try{
  assert.equal((await run(actual.tokenA,"finish",fin)).status,403);assert.equal(counts(),"1,2,1");
  sql("update public.v21_accounts set version=1 where id="+q(peer));
  // Actual session removal rather than synthetic membership flag.
- sql("delete from auth.sessions where id="+q(A));
+ adminSql("delete from auth.sessions where id="+q(A));
  const revoked=await run(actual.tokenA,"finish",fin);assert([401,403].includes(revoked.status));assert.equal(counts(),"1,2,1");
  console.log("ACTUAL OWNER SOURCE PASS: exact GitHub CHAT phase1/phase2 owner functions and canonical core, real Auth sessions, original E6 handler; AAL1/forged/cross-session/changed revision/removed session denied; corrupt-second rollback; one message/two assets/one observed insert; lost ACK replay zero byte reads. Isolated production-shaped tables, fixture Storage bytes; actual production trigger/legacy wrapper parity not tested.");
  // Current official dispatcher has no shared intent routes. Prove this remains gated.
