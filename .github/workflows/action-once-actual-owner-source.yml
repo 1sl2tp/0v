@@ -1,0 +1,89 @@
+name: ACTION-ONCE-01 exact CHAT owner source staging
+on:
+  push:
+    branches: ['staging/action-once-01-actual-auth']
+    paths:
+      - '.github/workflows/action-once-actual-owner-source.yml'
+      - 'fixtures/media-send/e6-actual-owner-source.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: action-once-exact-owner-source
+  cancel-in-progress: true
+jobs:
+  exact-owner-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: 1sl2tp/chat
+          ref: b928fab7c446d66129728c10ecae2abe646cc45c
+          path: owner-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v2
+        with:
+          version: '2.39.2'
+      - name: Start disposable local Auth only on GitHub runner
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/0v-local-auth"
+          cd "$RUNNER_TEMP/0v-local-auth"
+          supabase init
+          python3 - <<'PY'
+          import pathlib,re
+          p=pathlib.Path("supabase/config.toml")
+          s=p.read_text()
+          name="auth.mfa.totp"
+          pat=r"(?m)^\["+re.escape(name)+r"\]\s*$"
+          if re.search(pat,s):
+              start=re.search(pat,s).end()
+              tail=s[start:]
+              end=re.search(r"(?m)^\[",tail)
+              block=tail[:end.start()] if end else tail
+              rest=tail[len(block):]
+              for k in ("enroll_enabled","verify_enabled"):
+                  if re.search(r"(?m)^"+k+r"\s*=",block):
+                      block=re.sub(r"(?m)^"+k+r"\s*=.*$",k+" = true",block)
+                  else:
+                      block+="\n"+k+" = true\n"
+              s=s[:start]+block+rest
+          else:
+              s+="\n[auth.mfa.totp]\nenroll_enabled = true\nverify_enabled = true\n"
+          p.write_text(s)
+          PY
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,realtime,storage-api,supavisor,postgres-meta > "$RUNNER_TEMP/supabase-start.log" 2>&1 || { echo "Local Supabase start failed"; exit 1; }
+          supabase status -o env > "$RUNNER_TEMP/0v-local-auth.env"
+          chmod 600 "$RUNNER_TEMP/0v-local-auth.env"
+      - name: Run exact owner source with actual local Auth and original E6
+        env:
+          MEDIA_FIXTURE_CI: '1'
+        run: |
+          set -eu
+          set -a
+          . "$RUNNER_TEMP/0v-local-auth.env"
+          set +a
+          test "$API_URL" = http://127.0.0.1:54321
+          export OWNER_SOURCE_DIR="$GITHUB_WORKSPACE/owner-source"
+          stage="$RUNNER_TEMP/0v-actual-owner-source"
+          mkdir -p "$stage"
+          npm install --prefix "$stage" --ignore-scripts --no-audit --no-fund --save-exact pngjs@7.0.0 jpeg-js@0.4.4 @supabase/supabase-js@2.49.4
+          cp fixtures/media-send/e6-actual-owner-source.mjs "$stage/test.mjs"
+          cp fixtures/media-send/e6-actual-auth.mjs "$stage/actual-auth.mjs"
+          sed -e 's|npm:pngjs@7.0.0|pngjs|' -e 's|npm:jpeg-js@0.4.4|jpeg-js|' fixtures/media-send/e6-handler-v1.mjs > "$stage/handler.node.mjs"
+          node --check "$stage/test.mjs"
+          node "$stage/test.mjs"
+      - name: Destroy disposable Auth stack
+        if: always()
+        run: |
+          if test -d "$RUNNER_TEMP/0v-local-auth/supabase"; then
+            cd "$RUNNER_TEMP/0v-local-auth"
+            supabase stop --no-backup >/dev/null 2>&1 || true
+          fi
+          rm -f "$RUNNER_TEMP/0v-local-auth.env" "$RUNNER_TEMP/supabase-start.log"
