@@ -41,11 +41,11 @@ const sdk='('+function(c){
   assert.equal((await calls()).length,0);
   // ContentAPI renders multiline text as separate blocks. Use the real message
   // action menu, whose copy contract preserves the original record verbatim.
-  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.fixture.copied=value}}})});
+  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.fixture.copyCalls=(window.fixture.copyCalls||0)+1;window.fixture.copied=value;await new Promise(resolve=>window.fixture.releaseCopy=resolve)}}})});
   const message=page.locator('[data-live-message-id="'+msg+'"]');
   await message.press('Shift+F10');
   const menu=page.getByRole('dialog',{name:'Thao tác tin nhắn'});
-  await menu.getByRole('button',{name:'Sao chép',exact:true}).click();
+  const copy=menu.getByRole('button',{name:'Sao chép',exact:true});await copy.click();await menu.getByText('Đang sao chép…',{exact:true}).waitFor();await copy.evaluate(b=>{for(let i=0;i<20;i++)b.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}))});assert.equal(await page.evaluate(()=>fixture.copyCalls),1);assert.equal(await copy.getAttribute('aria-busy'),'true');await page.evaluate(()=>fixture.releaseCopy());
   await menu.getByText('Đã sao chép nguyên văn.',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.copied),debt);
   await menu.evaluate(d=>d.close());await menu.waitFor({state:'detached'});

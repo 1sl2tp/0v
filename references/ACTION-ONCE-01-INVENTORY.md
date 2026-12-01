@@ -22,3 +22,6 @@ Release blocked until actual complete UI action map and required regressions, sa
 - Text/media share scope lock + journal; media saves random command/asset IDs, not payload. After refresh reselect exact ordered images and caption. Tests exercise simulated runtime reset and concurrency; native browser media F5 and independent device remain open.
 - Viewer native save uses 1s handoff guard; actual file completion unknown, deliberate retry allowed. Share gate spans pending promise; synthetic browser repeats added, not accepted yet.
 - Download/cache already has shared `auditBlobCache.get` promise per authorized key; measure before change. Live forwarding remains disabled and requires official owner proof. Independent device needs server-intent identity issued to both clients; no false inference from same text/bytes or arbitrary time window. Candidate hold.
+
+## E2c
+- E2b CI7/7 verified; text F5/shared tabs both engines and media runtime16/16 accepted fixture only. Copy single-flight + mediaPart load lease candidate; browser media F5 and independent canonical read added. No server-side intent issuing routine found in scoped catalog. Independent write same-intent, actual native handoff, full action map remain gated. Forward is disabled until approved authority path; no use of unrelated TAPHOA command journal or borrowed app session.

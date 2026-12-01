@@ -27,6 +27,8 @@ jobs:
           npx playwright install --with-deps chromium webkit
       - name: Verify DRAFT-ISOLATION-01 on Chromium and WebKit
         run: node tests/draft-isolation-01-browser.cjs
+      - name: Verify ACTION-ONCE media F5 on Chromium and WebKit
+        run: node tests/action-once-media-browser.cjs
       - name: Verify CALLBACK-01 on Chromium and WebKit
         run: node tests/callback-01-browser.cjs
       - name: Verify API 1–7 on real Chromium

@@ -1555,7 +1555,17 @@ const Popup=(()=>{
   if(type!=='media'){const heading=document.createElement(type==='preview'?'strong':'h3');heading.dataset.family='Typography';heading.dataset.parentApi='Typography';heading.dataset.familyStatus='DECLARED';heading.dataset.typeRole='title';heading.textContent=title;d.append(heading)}
   if(description){const node=document.createElement('p');node.dataset.family='Typography';node.dataset.parentApi='Typography';node.dataset.familyStatus='DECLARED';node.dataset.typeRole='detail';node.textContent=description;d.append(node)}
   for(const node of Array.isArray(content)?content:content?[content]:[])d.append(node);
-  for(const action of actions)d.append(Button.create({kind:action.kind||'text',text:action.text,label:action.label,disabled:action.disabled,onClick:()=>{if(action.once&&(!d.open||PopupController.active!==d||!ActionController.claim(d,'commit')))return;return action.onClick?.(d)}}));
+  for(const action of actions){
+   const button=Button.create({kind:action.kind||'text',text:action.text,label:action.label,disabled:action.disabled,onClick:()=>{
+    if(action.once&&(!d.open||PopupController.active!==d||!ActionController.claim(d,'commit')))return;
+    if(!action.singleFlight)return action.onClick?.(d);
+    if(!d.open||PopupController.active!==d||action.disabled)return;
+    const lease=ActionController.claim(d,action);if(!lease)return;
+    button.disabled=true;button.setAttribute('aria-busy','true');
+    const settle=()=>{ActionController.release(lease);if(d.open&&PopupController.active===d){button.disabled=!!action.disabled;button.removeAttribute('aria-busy')}};
+    try{const result=action.onClick?.(d);Promise.resolve(result).then(settle,settle);return result}catch(error){settle();throw error}
+   }});d.append(button);
+  }
   const close=Button.create({kind:type==='form'?'outline':'text',text:'Đóng',onClick:()=>PopupController.close(d)});
   close.setAttribute('autofocus','');close.dataset.releaseReadonly='true';d.append(close);
   return PopupController.open(d,onDispose)?d:null;
@@ -2840,7 +2850,7 @@ const Message=Object.freeze({
  openActions(record,valid,node){
   if(!valid()||PopupController.active)return false;
   const status=View.text({role:'caption',text:'',attrs:{'aria-live':'polite'}}),info=View.text({role:'detail',text:'',attrs:{'data-message-action-info':'true'}});info.hidden=true;
-  const actions=[{text:'Sao chép',disabled:!record.text,onClick:async()=>{if(!valid()){status.textContent='Tin nhắn không còn khả dụng.';return}try{if(typeof navigator.clipboard?.writeText!=='function')throw Error('clipboard');const stamp=DraftIsolation.stamp();await navigator.clipboard.writeText(record.text);if(isLive&&valid())DraftIsolation.remember(record.room,record.text,stamp);if(status.isConnected)status.textContent='Đã sao chép nguyên văn.'}catch{if(status.isConnected)status.textContent='Không sao chép được. Chọn văn bản để sao chép thủ công.'}}},
+  const actions=[{text:'Sao chép',disabled:!record.text,singleFlight:true,onClick:async()=>{if(!valid()){status.textContent='Tin nhắn không còn khả dụng.';return}try{if(typeof navigator.clipboard?.writeText!=='function')throw Error('clipboard');const stamp=DraftIsolation.stamp();if(status.isConnected)status.textContent='Đang sao chép…';await navigator.clipboard.writeText(record.text);if(isLive&&valid())DraftIsolation.remember(record.room,record.text,stamp);if(status.isConnected)status.textContent='Đã sao chép nguyên văn.'}catch{if(status.isConnected)status.textContent='Không sao chép được. Chọn văn bản để sao chép thủ công.'}}},
    {text:'Thông tin tin nhắn',onClick:()=>{if(!valid()){status.textContent='Tin nhắn không còn khả dụng.';return}info.textContent='ID: '+record.id+' · '+new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'}).format(record.date)+' · '+(record.mine?'Bên B · Tin đã gửi':'Bên A · Tin đã nhận');info.hidden=false}},
    {text:'Trả lời · Chưa khả dụng',disabled:true},{text:'Chuyển tiếp · Chưa khả dụng',disabled:true},...(record.mine?[{text:'Chỉnh sửa · Chưa khả dụng',disabled:true},{text:'Thu hồi · Chưa khả dụng',disabled:true}]:[])];
   const d=Popup.open({type:'menu',title:'Thao tác tin nhắn',description:record.mine?'Bên B · Tin đã gửi':'Bên A · Tin đã nhận',content:[info,status],actions,onDispose:()=>{node.removeAttribute('aria-expanded')}});
@@ -3938,10 +3948,10 @@ function mountLiveChat(root){
   const mime=MediaController.normalizeMime(asset.mime_type),name=String(asset.file_name||'Tệp đính kèm').slice(0,200),key=asset.storage_key,type=MediaController.assetType(asset.kind,mime);
   MediaController.reservePart(box,type);
   const valid=()=>scope===owner&&choice===n&&box.isConnected;
-  let busy=false,loaded=false;
+  let loaded=false;
   const button=Button.create({kind:'outline',text:type==='audio'?'Tải ghi âm':type==='video'?'Tải video':name,onClick:()=>void load()});box.append(button);
   if(typeof key!=='string'||!key){button.disabled=true;button.textContent='Tệp không còn khả dụng · '+name;return box}
-  async function load(){if(busy||loaded||!valid())return;busy=true;button.disabled=true;button.setAttribute('aria-busy','true');let url=null;try{
+  async function load(){if(loaded||!valid())return;const lease=ActionController.claim(box,'load-part');if(!lease)return;button.disabled=true;button.setAttribute('aria-busy','true');let url=null;try{
    const data=await auditOriginal(key,owner);if(!(data instanceof Blob)||!data.size)throw Error('media_unavailable');
    if(!valid())return;
    const actualType=MediaController.assetType(asset.kind,data.type);
@@ -3961,7 +3971,7 @@ function mountLiveChat(root){
     ScrollController.replaceMedia(box,()=>box.replaceChildren(MediaController.gallery([{src:url,width:img.naturalWidth,height:img.naturalHeight,alt:'Ảnh tin nhắn'}])))
    }else{ScrollController.replaceMedia(box,()=>box.replaceChildren(MediaController.fileLink({src:url,name})))}
    mediaUrls.add(url);url=null;loaded=true;
-  }catch{if(valid()){button.textContent='Không tải được · Thử lại';button.disabled=false;button.removeAttribute('aria-busy')}}finally{if(url)URL.revokeObjectURL(url);busy=false}}
+  }catch{if(valid()){button.textContent='Không tải được · Thử lại';button.disabled=false;button.removeAttribute('aria-busy')}}finally{if(url)URL.revokeObjectURL(url);ActionController.release(lease)}}
   return box;
  }
  async function sendText(approval=null){
