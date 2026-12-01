@@ -64,6 +64,7 @@ jobs:
       - name: Run exact owner source with actual local Auth and original E6
         env:
           MEDIA_FIXTURE_CI: '1'
+          LOCAL_DB_CONTAINER: supabase_db_0v-local-auth
         run: |
           set -eu
           set -a
