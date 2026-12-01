@@ -1422,17 +1422,38 @@ class QuietMediaHandler(WSGIRequestHandler):
     def log_message(self,*args): pass
 class MediaTestServer(ThreadingMixIn,WSGIServer):
     daemon_threads=True
-def e6_http_acceptance():
+def e6_http_acceptance(edge=False):
     origin="https://0v.example.invalid"
-    app=make_media_app(E6TransportOwner,verify_general_image,finish_ticket,uuid_ok,origin)
-    server=make_server("127.0.0.1",0,app,server_class=MediaTestServer,handler_class=QuietMediaHandler)
-    thread=threading.Thread(target=server.serve_forever,daemon=True)
-    thread.start()
-    base="http://127.0.0.1:"+str(server.server_port)
+    proc=None
+    if edge:
+        import pathlib, socket
+        handler=pathlib.Path.cwd()/"e6-host-handler.mjs"
+        entry=pathlib.Path.cwd()/"e6-host-entry.mjs"
+        handler.write_text("// E6 trusted host. One server RPC, no client proof or second writer.\nimport { PNG } from \"npm:pngjs@7.0.0\";\nimport { Buffer } from \"node:buffer\";\nimport jpeg from \"npm:jpeg-js@0.4.4\";\nconst UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;\nconst SHA=/^[0-9a-f]{64}$/;\nconst MAX=15728640;\nconst exact=(v,keys)=>v!==null&&typeof v===\"object\"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));\nconst uuid=v=>typeof v===\"string\"&&UUID.test(v);\nconst int=(v,a,b)=>Number.isInteger(v)&&v>=a&&v<=b;\nconst dim=(w,h)=>int(w,1,4096)&&int(h,1,4096)&&w*h<=4000000;\nconst validImage=(v)=>uuid(v.id)&&int(v.size,1,MAX)&&[\"image/png\",\"image/jpeg\"].includes(v.mime)&&dim(v.width,v.height)&&typeof v.sha256===\"string\"&&SHA.test(v.sha256);\nconst bad=(status=400)=>{throw Object.assign(Error(\"media_request\"),{status});};\nconst crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let j=0;j<8;j++)c=(c&1)?0xedb88320^(c>>>1):c>>>1;return c>>>0});\nfunction pngStructure(b){\n if([137,80,78,71,13,10,26,10].some((v,i)=>b[i]!==v))bad();\n const d=new DataView(b.buffer,b.byteOffset,b.byteLength);let at=8,count=0,w,h,seen=false;\n while(at<b.length){\n  if(++count>4096||at+12>b.length)bad();const n=d.getUint32(at),end=at+12+n;\n  if(end>b.length)bad();const type=String.fromCharCode(...b.subarray(at+4,at+8));\n  let crc=0xffffffff;for(let i=at+4;i<end-4;i++)crc=crcTable[(crc^b[i])&255]^(crc>>>8);\n  if(((crc^0xffffffff)>>>0)!==d.getUint32(end-4))bad();\n  if(count===1){if(type!==\"IHDR\"||n!==13)bad();w=d.getUint32(at+8);h=d.getUint32(at+12);if(!dim(w,h))bad();}\n  else if(type===\"IHDR\")bad();\n  if([\"acTL\",\"fcTL\",\"fdAT\"].includes(type))bad();\n  if(type===\"IDAT\")seen=true;\n  if(type===\"IEND\"){if(n||!seen||end!==b.length)bad();return [w,h];}\n  at=end;\n }bad();\n}\nfunction jpegStructure(b){\n if(b[0]!==255||b[1]!==216)bad();\n const d=new DataView(b.buffer,b.byteOffset,b.byteLength);let at=2,scan=false,seen=false,w,h,count=0;\n while(at<b.length){\n  if(scan){at=b.indexOf(255,at);if(at<0)break;}else if(b[at]!==255)bad();\n  while(at<b.length&&b[at]===255)at++;if(at>=b.length)break;\n  const m=b[at++];if(scan&&(m===0||(m>=208&&m<=215)))continue;\n  scan=false;if(++count>4096)bad();\n  if(m===217){if(at!==b.length||!seen||!dim(w,h))bad();return [w,h];}\n  if([0,1,216].includes(m)||(m>=208&&m<=215)||at+2>b.length)bad();\n  const n=d.getUint16(at);if(n<2||at+n>b.length)bad();\n  if([192,193,194].includes(m)){if(w!==undefined||n<8||b[at+2]!==8)bad();h=d.getUint16(at+3);w=d.getUint16(at+5);if(!dim(w,h))bad();}\n  else if([195,197,198,199,201,202,203,205,206,207].includes(m))bad();\n  if(m===218){if(!dim(w,h))bad();seen=true;scan=true;}\n  at+=n;\n }bad();\n}\nexport async function verifyImage(bytes,meta){\n if(!(bytes instanceof Uint8Array)||bytes.length!==meta.size||!validImage(meta))bad();\n const digest=Array.from(new Uint8Array(await crypto.subtle.digest(\"SHA-256\",bytes)),x=>x.toString(16).padStart(2,\"0\")).join(\"\");\n if(digest!==meta.sha256)bad();\n const [w,h]=meta.mime===\"image/png\"?pngStructure(bytes):jpegStructure(bytes);\n if(w!==meta.width||h!==meta.height)bad();\n try{\n  const image=meta.mime===\"image/png\"?PNG.sync.read(Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength),{checkCRC:true}):jpeg.decode(bytes,{useTArray:true,tolerantDecoding:false,maxResolutionInMP:4,maxMemoryUsageInMB:96});\n  if(image.width!==w||image.height!==h||image.data.length!==4*w*h)bad();\n }catch{bad();}\n}\nasync function readBounded(res,limit,exactSize=false){\n const reader=res.body?.getReader();if(!reader)bad();\n const out=new Uint8Array(limit);let n=0;\n try{for(;;){const {done,value}=await reader.read();if(done)break;if(n+value.length>limit)bad();out.set(value,n);n+=value.length;}}\n finally{await reader.cancel().catch(()=>{});}\n if(exactSize&&n!==limit)bad();return out.subarray(0,n);\n}\nexport function createHandler({base,service,origin,bucket=\"v21-media\",rpcName=\"v21_media_owner_e6\"}){\n if(!base||!service||!origin)throw Error(\"host config\");\n const authHeaders={apikey:service,Authorization:\"Bearer \"+service};\n const fetchSafe=(url,init)=>fetch(url,{...init,redirect:\"error\",signal:AbortSignal.timeout(15000)});\n async function call(action,claims,room,client=null,extra={}){\n  const r=await fetchSafe(base+\"/rest/v1/rpc/\"+rpcName,{method:\"POST\",headers:{...authHeaders,\"Content-Type\":\"application/json\"},body:JSON.stringify({p_action:action,p_verified_claims:claims,p_room:room,p_client_id:client,...extra})});\n  if(!r.ok){if([400,401,403,404,409].includes(r.status))bad(403);bad(503);}\n  return await r.json();\n }\n async function authorize(token){\n  // Auth server must accept the ORIGINAL bearer before claims are read.\n  const r=await fetchSafe(base+\"/auth/v1/user\",{headers:{apikey:service,Authorization:\"Bearer \"+token}});\n  if(!r.ok)bad(r.status>=500?503:401);\n  const user=await r.json();\n  let claims;try{const s=token.split(\".\")[1].replaceAll(\"-\",\"+\").replaceAll(\"_\",\"/\");claims=JSON.parse(new TextDecoder(\"utf-8\",{fatal:true}).decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0))));}catch{bad(401);}\n  if(!uuid(user.id)||claims.sub!==user.id||claims.role!==\"authenticated\"||claims.aal!==\"aal2\"||!uuid(claims.session_id)||!Number.isInteger(claims.exp)||claims.exp<=Date.now()/1000)bad(403);\n  return claims;\n }\n return async req=>{\n  const from=req.headers.get(\"Origin\"),headers={\"Content-Type\":\"application/json\",\"Cache-Control\":\"no-store\",\"Vary\":\"Origin\",\"X-Content-Type-Options\":\"nosniff\"};\n  if(from===origin)Object.assign(headers,{\"Access-Control-Allow-Origin\":origin,\"Access-Control-Allow-Methods\":\"POST, OPTIONS\",\"Access-Control-Allow-Headers\":\"Authorization, Content-Type, apikey, x-client-info\"});\n  const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers});\n  try{\n   if(from&&from!==origin)bad(403);\n   const url=new URL(req.url),route=url.pathname.split(\"/\").at(-1);\n   if(url.search||![\"prepare\",\"finish\"].includes(route))bad(404);\n   if(req.method===\"OPTIONS\"&&from===origin)return reply(200,{ok:true});\n   if(req.method!==\"POST\")bad(405);\n   const auth=req.headers.get(\"Authorization\")||\"\";\n   if(auth.length>16391||!/^Bearer [A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(auth))bad(401);\n   if(req.headers.get(\"Content-Type\")?.split(\";\")[0].trim().toLowerCase()!==\"application/json\")bad(415);\n   const raw=new TextDecoder(\"utf-8\",{fatal:true}).decode(await readBounded(req,65536));let body;try{body=JSON.parse(raw);}catch{bad();}\n   // Canonical compact JSON is the wire contract. Reject duplicates,\n   // ambiguous escaping, trailing text and noncanonical numbers.\n   if(raw!==JSON.stringify(body))bad();\n   if(!exact(body,route===\"prepare\"?[\"room\",\"client_id\",\"body\",\"images\"]:[\"room\",\"client_id\"])||!uuid(body.room)||typeof body.client_id!==\"string\"||!body.client_id.startsWith(\"0v:\")||!uuid(body.client_id.slice(3)))bad();\n   const {room,client_id:client}=body,claims=await authorize(auth.slice(7)),scope=await call(\"scope\",claims,room);\n   if(!uuid(scope.account))bad(403);\n   if(route===\"prepare\"){\n    if(typeof body.body!==\"string\"||[...body.body].length>8000||body.body.replace(/^ +| +$/g,\"\")!==body.body||!Array.isArray(body.images)||!int(body.images.length,1,8))bad();\n    const seen=new Set(),manifest=body.images.map((v,i)=>{\n     if(!exact(v,[\"id\",\"sha256\",\"size\",\"mime\",\"width\",\"height\"])||!validImage(v)||seen.has(v.id))bad();seen.add(v.id);\n     return {id:v.id,kind:\"image\",storage_key:scope.account+\"/\"+room+\"/\"+v.id,mime_type:v.mime,size_bytes:v.size,content_hash:v.sha256,width_px:v.width,height_px:v.height,sort_index:i};\n    });\n    const reserved=await call(\"prepare\",claims,room,client,{p_body:body.body,p_manifest:manifest});\n    return reply(200,{ok:true,state:reserved.state,expires_at:reserved.expires_at,paths:manifest.map(v=>v.storage_key)});\n   }\n   const ticket=await call(\"read\",claims,room,client);\n   if(ticket.actor!==scope.account||ticket.room!==room||ticket.client_id!==client||!Array.isArray(ticket.manifest)||!int(ticket.manifest.length,1,8))bad(403);\n   let proof=null;\n   if(ticket.proof===null){\n    proof=[];const seen=new Set();\n    for(const [i,a] of ticket.manifest.entries()){\n     const meta={id:a.id,sha256:a.content_hash,size:a.size_bytes,mime:a.mime_type,width:a.width_px,height:a.height_px},path=scope.account+\"/\"+room+\"/\"+a.id;\n     if(!validImage(meta)||a.kind!==\"image\"||a.storage_key!==path||a.sort_index!==i||seen.has(a.id))bad(403);seen.add(a.id);\n     const identity=await call(\"identity\",claims,room,client,{p_path:path});\n     if(!uuid(identity.object_id)||typeof identity.object_version!==\"string\"||[\"\",\"pending\"].includes(identity.object_version))bad(403);\n     const res=await fetchSafe(base+\"/storage/v1/object/authenticated/\"+bucket+\"/\"+path,{headers:authHeaders});\n     if(!res.ok)bad(res.status>=500?503:403);\n     await verifyImage(await readBounded(res,meta.size,true),meta);\n     const after=await call(\"identity\",claims,room,client,{p_path:path});\n     if(after.object_id!==identity.object_id||after.object_version!==identity.object_version)bad(403);\n     proof.push({...identity,storage_key:path,content_hash:a.content_hash,size_bytes:a.size_bytes,mime_type:a.mime_type,width_px:a.width_px,height_px:a.height_px});\n    }\n   }\n   // Reverify caller; the owner locks the ticket and atomically commits.\n   const fresh=await authorize(auth.slice(7));\n   const ack=await call(\"finish\",fresh,room,client,{p_proof:proof});\n   if(!ack?.message?.id||!Array.isArray(ack.media))bad(503);\n   return reply(200,{ok:true,ack});\n  }catch(e){const status=[400,401,403,404,405,415,503].includes(e?.status)?e.status:503;return reply(status,{ok:false,code:status===503?\"media_unavailable\":status===400?\"media_invalid\":\"media_denied\"});}\n };\n}\n",encoding="utf-8")
+        entry.write_text('import {createHandler} from "./e6-host-handler.mjs"; Deno.serve({hostname:"127.0.0.1",port:Number(Deno.env.get("CI_PORT"))},createHandler({base:Deno.env.get("CI_BASE"),service:Deno.env.get("CI_SERVICE"),origin:"https://0v.example.invalid",bucket:"ci-media-e5",rpcName:"ci_media_owner_e6"}));',encoding="utf-8")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
+        base="http://127.0.0.1:"+str(port)
+        env={**os.environ,"CI_PORT":str(port),"CI_BASE":BASE,"CI_SERVICE":SERVICE}
+        subprocess.check_call(["deno","cache",str(entry)],cwd=entry.parent)
+        proc=subprocess.Popen(["deno","run","--cached-only","--allow-net=127.0.0.1","--allow-env=CI_PORT,CI_BASE,CI_SERVICE",str(entry)],cwd=entry.parent,env=env,stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            if proc.poll() is not None:raise AssertionError("Edge host startup failed")
+            try:
+                with socket.create_connection(("127.0.0.1",port),timeout=.2):break
+            except OSError:time.sleep(.1)
+        else:
+            proc.terminate();raise AssertionError("Edge host startup timeout")
+    else:
+        app=make_media_app(E6TransportOwner,verify_general_image,finish_ticket,uuid_ok,origin)
+        server=make_server("127.0.0.1",0,app,server_class=MediaTestServer,handler_class=QuietMediaHandler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        base="http://127.0.0.1:"+str(server.server_port)
     def call(route,body,token=a2,origin_header=origin,method="POST",raw=None,ctype="application/json"):
         headers={"Content-Type":ctype,"Origin":origin_header}
         if token:headers["Authorization"]="Bearer "+token
-        data=raw if raw is not None else json.dumps(body).encode()
+        data=raw if raw is not None else json.dumps(body,ensure_ascii=False,separators=(",",":")).encode()
         request=Request(base+route,data=data if method=="POST" else None,headers=headers,method=method)
         try:
             with opener.open(request,timeout=30) as resp:
@@ -1471,9 +1492,27 @@ def e6_http_acceptance():
             assert call("/media/finish",finish)[1]==answers[0][1]
             assert e5_counts()==(before[0]+1,before[1]+n)
             assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
-            print("LOCAL E6 HTTP PREPARE/FINISH PASS n="+str(n)+" concurrent exact ACK",flush=True)
+            print(("LOCAL E6 EDGE HOST" if edge else "LOCAL E6 HTTP")+" PREPARE/FINISH PASS n="+str(n)+" concurrent exact ACK",flush=True)
+        if edge:
+            client,body,manifest,blobs=e5_make(2)
+            # Corrupt JPEG with an exact digest/size: verifier must decode and reject.
+            blobs[1]=blobs[1][:-2]+b"xx"
+            manifest[1]["content_hash"]=hashlib.sha256(blobs[1]).hexdigest()
+            prepare=dict(room=e5_room,client_id=client,body=body,images=[dict(id=m["id"],sha256=m["content_hash"],size=m["size_bytes"],mime=m["mime_type"],width=m["width_px"],height=m["height_px"]) for m in manifest])
+            before=e5_counts(); effects=e5_effect_counts()
+            status,res,_=call("/media/prepare",prepare); assert status==200
+            paths.extend(res["paths"])
+            for m,blob in zip(manifest,blobs):req("/storage/v1/object/ci-media-e5/"+m["storage_key"],a2,"POST",blob,m["mime_type"])
+            assert call("/media/finish",dict(room=e5_room,client_id=client))[0]==400
+            assert e5_counts()==before and e5_effect_counts()==effects
+            assert sql("select proof is null and receipt is null from ci_media_private.media_0v_ticket_e5 where client_id="+q(client))=="t"
+            print("LOCAL E6 EDGE HOST CORRUPT SECOND ATOMIC PASS",flush=True)
     finally:
-        server.shutdown();server.server_close();thread.join(timeout=5)
+        if edge:
+            if proc is not None and proc.poll() is None:proc.terminate();proc.wait(timeout=10)
+            handler.unlink(missing_ok=True);entry.unlink(missing_ok=True)
+        else:
+            server.shutdown();server.server_close();thread.join(timeout=5)
         if paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":paths})
         assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
         print("LOCAL E6 HTTP CLEANUP PASS",flush=True)
@@ -2188,3 +2227,4 @@ finally:
 # Reset only isolated fixture authorization before HTTP acceptance.
 sql("update ci_media_private.e5_accounts set locked_at=null,deleted_at=null where id="+q(e5_contact))
 e6_http_acceptance()
+e6_http_acceptance(edge=True)
