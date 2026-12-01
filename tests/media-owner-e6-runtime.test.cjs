@@ -1,0 +1,56 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),{webcrypto}=require('node:crypto');
+const html=fs.readFileSync('index.html','utf8');
+const gate=html.slice(html.indexOf(' const mediaPending=new Map();'),html.indexOf(' livePickerContext=()=>scope&&selected?scope:null;'));
+const impl=html.slice(html.indexOf(' // MEDIA-SEND-01 E6 — use the authenticated official owner;'),html.indexOf(' async function signout(){'));
+assert(gate.includes('mediaOwnerReady')&&impl.includes('async function sendOwnerMedia'));
+const account='10000000-0000-4000-8000-000000000001',room='20000000-0000-4000-8000-000000000001',message='30000000-0000-4000-8000-000000000001',peer='40000000-0000-4000-8000-000000000001';
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+function fixture(n=1,fail=''){
+ const state={draft:{value:'test image'},items:Array.from({length:n},(_,i)=>({key:i+1,kind:'image',mime:'image/png',width:10,height:10,blob:new Blob([new Uint8Array([i,1,2])],{type:'image/png'})})),requests:[],stored:new Map(),ticket:null,ack:null,commits:0,finishAttempts:0,status:'',revoked:false,wakes:0,refresh:0};
+ const mocks={
+  crypto:webcrypto,location:{origin:'https://1sl2tp.github.io'},ThreadBillAutoPolicy:{uuid},
+  DraftMedia:{list:()=>state.items,pending:()=>false,remove:(id,key)=>{state.items=state.items.filter(x=>x.key!==key)}},
+  Input:{commitMessage:x=>({text:x.trim()})},
+  client:{auth:{getSession:async()=>({data:{session:{access_token:'fixture'}}})}},
+  fetch:async(url,opt)=>{
+   assert.equal(opt.headers.Authorization,'Bearer fixture');assert.equal(opt.method,'POST');assert.equal(opt.redirect,'error');
+   const response=(code,payload)=>new Response(JSON.stringify(payload),{status:code});
+   if(url.includes('/storage/v1/object/')){
+    const path=url.split('/v21-media/')[1];assert.equal(opt.headers['x-upsert'],'false');state.requests.push({type:'upload',path});
+    if(state.stored.has(path))return response(409,{error:'Duplicate'});
+    state.stored.set(path,opt.body);
+    if(fail==='upload'&&!state.uploadLost){state.uploadLost=true;throw Error('lost upload ACK')}
+    return response(200,{});
+   }
+   const action=url.split('/').at(-1),body=JSON.parse(opt.body);state.requests.push({type:action,body});assert.equal(body.room,room);assert(!('proof'in body));
+   if(action==='prepare'){
+    assert.deepEqual(Object.keys(body),['room','client_id','body','images']);
+    state.ticket??=body;assert.deepEqual(state.ticket,body);
+    const paths=body.images.map(x=>account+'/'+room+'/'+x.id);
+    if(fail==='path')paths[0]=peer+'/'+room+'/'+body.images[0].id;
+    if(fail==='revoke'){state.revoke();}
+    return response(200,{ok:true,state:state.ack?'committed':'pending',paths});
+   }
+   assert.equal(action,'finish');assert.deepEqual(Object.keys(body),['room','client_id']);assert.equal(body.client_id,state.ticket.client_id);state.finishAttempts++;
+   for(const x of state.ticket.images){const path=account+'/'+room+'/'+x.id;assert(state.stored.has(path));}
+   if(!state.ack){state.commits++;state.ack={message:{id:message,conversation_id:room,sender_account_id:account,client_id:body.client_id,body:state.ticket.body},media:state.ticket.images.map((x,i)=>({id:x.id,message_id:message,conversation_id:room,owner_account_id:account,storage_key:account+'/'+room+'/'+x.id,kind:'image',content_hash:x.sha256,size_bytes:x.size,mime_type:x.mime,width_px:x.width,height_px:x.height,sort_index:i,deleted_at:null}))}}
+   if(fail==='finish'&&state.finishAttempts===1)return response(503,{ok:false});
+   if(fail==='ack'&&state.finishAttempts===1)return response(200,{ok:true,ack:{...state.ack,media:state.ack.media.map(x=>({...x,content_hash:'invalid'}))}});
+   return response(200,{ok:true,ack:state.ack});
+  }
+ };
+ const factory=new Function('state','mocks','account','room','peer',String.raw`
+ const {crypto,location,ThreadBillAutoPolicy,DraftMedia,Input,client,fetch}=mocks;
+ const endpoint='https://fixture.invalid',publicKey='fixture-key',standaloneBills=false,root={dataset:{screen:'chat'}},draft=state.draft,drafts=new Map(),pending=new Map();
+ let scope={approved:true,accountId:account},rows=[{id:peer,conversationId:room}],selected=peer,sending=false,choice=1,liveSyncDirty=false,liveCanSend;
+ const isTextComposing=()=>false,updateComposer=()=>{},setSendStatus=x=>{state.status=x},loadDirectory=async()=>{state.refresh++},fetchLiveSnapshot=async()=>({}),renderLiveSnapshot=()=>{},wakeLiveSync=()=>{state.wakes++};
+ state.revoke=()=>{scope=null;rows=[];mediaPending.clear()};
+ `+gate+impl+';return {send:sendOwnerMedia,can:liveCanSend,pending:mediaPending,status:mediaDraftStatus};');
+ const api=factory(state,mocks,account,room,peer);return {state,...api};
+}
+test('actual runtime 1–8 ordered media and full canonical ACK',async()=>{for(let n=1;n<=8;n++){const f=fixture(n);assert(f.can());await f.send();assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0);assert.equal(f.state.draft.value,'');assert.equal(f.pending.size,0);assert.equal(f.state.wakes,1);assert.equal(f.state.requests.filter(x=>x.type==='upload').length,n);assert.equal(f.state.status,'')}});
+for(const fail of ['upload','finish','ack'])test('actual runtime same-key recovery: '+fail,async()=>{const f=fixture(8,fail);await f.send();assert.equal(f.pending.size,1);assert.equal(f.state.items.length,8);assert(f.can());const before=f.state.ticket.client_id;await f.send();assert.equal(f.state.ticket.client_id,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.items.length,0)});
+test('reject mismatched paths before any upload',async()=>{const f=fixture(1,'path');await f.send();assert.equal(f.state.stored.size,0);assert.equal(f.state.commits,0);assert.equal(f.state.items.length,1)});
+test('revocation during prepare stops transfer',async()=>{const f=fixture(1,'revoke');await f.send();assert.equal(f.state.stored.size,0);assert.equal(f.state.commits,0);assert.equal(f.pending.size,0)});
+test('invalid mime/size/dimensions fail closed',async()=>{const f=fixture();f.state.items[0].width=4097;assert(!f.can());await f.send();assert.equal(f.state.requests.length,0)});

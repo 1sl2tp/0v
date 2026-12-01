@@ -23,6 +23,11 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact live E6 composer source with isolated transport
+        run: node --test tests/media-owner-e6-runtime.test.cjs
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
