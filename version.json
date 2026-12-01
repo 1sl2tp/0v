@@ -1,8 +1,8 @@
 {
-  "version": "v13.302",
+  "version": "v13.305",
   "entry": "index.html",
-  "snapshot": "release-v13.302.html",
+  "snapshot": "release-v13.305.html",
   "keyboardProbe": "keyboard-probe-v13.25.html",
-  "gitBlobSha": "9bdd806054749e48f7e0864ff065fafd75e47c2c",
-  "billEntry": "bill.html"
+  "billEntry": "bill.html",
+  "gitBlobSha": "e1b15386d0aaca2686ac85b665e12325174ad45a"
 }

@@ -1,0 +1,71 @@
+// DRAFT-ISOLATION-01: exact runtime, isolated two-room SDK. All external requests aborted.
+const {chromium,webkit}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const html=fs.readFileSync('index.html','utf8');
+const admin='00000000-0000-4000-8000-000000000001';
+const ids=['00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000003'];
+const rooms=['30000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000002'];
+const names=['Khách mẫu A','Khách mẫu B'];
+const debt='Đối chiếu công nợ · ngày mẫu\nTổng đã phát sinh: 100\nCông nợ còn lại: 20';
+const notice='THÔNG BÁO GIÁ DẦU ĂN\nMua từ 30 thùng';
+const msg='40000000-0000-4000-8000-000000000001';
+const sdk='('+function(c){
+ const {admin,ids,rooms,names,debt,msg}=c;
+ window.fixture={sends:[],failNext:false};
+ const contacts=ids.map((id,i)=>({id,display_name:names[i],conversation_id:rooms[i],contact_group:'other',preview_text:i?'Tin mẫu B':debt,latest_at:'2026-11-27T00:00:00Z'}));
+ const messages=rooms.map((room,i)=>[{id:i?'40000000-0000-4000-8000-000000000002':msg,conversation_id:room,sender_account_id:ids[i],body:i?'Tin mẫu B':debt,created_at:'2026-11-27T00:00:00Z'}]);
+ window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin}}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(){return this},subscribe(){return this}}},removeChannel(){},async rpc(name,args){
+  if(name==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
+  if(name==='v0_admin_read'){if(args.p_kind==='session')return {data:{account_id:admin,role:'admin'}};if(args.p_kind==='directory')return {data:{account_id:admin,contacts}};if(args.p_kind==='thread'){const i=rooms.indexOf(args.p_conversation_id);if(i>=0)return {data:{account_id:admin,messages:messages[i]}}}}
+  if(name==='v0_admin_media')return {data:{account_id:admin,assets:[]}};
+  if(name==='v0_admin_send_text'){const i=ids.indexOf(args.p_contact_id);if(i<0)throw Error('wrong recipient');window.fixture.sends.push({...args});if(window.fixture.failNext){window.fixture.failNext=false;throw Error('fixture lost response')}const id='50000000-0000-4000-8000-'+String(window.fixture.sends.length).padStart(12,'0');messages[i].push({id,conversation_id:rooms[i],sender_account_id:admin,body:args.p_body,created_at:new Date().toISOString()});return {data:{account_id:admin,message_id:id,conversation_id:rooms[i]}}}
+  throw Error('unexpected fixture RPC '+name);
+ }})};
+}.toString()+')('+JSON.stringify({admin,ids,rooms,names,debt,msg})+');';
+(async()=>{for(const engine of [chromium,webkit]){
+ const browser=await engine.launch({headless:true});
+ try{
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  await page.route('**/*',r=>r.abort());
+  await page.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
+  await page.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
+  await page.goto('https://1sl2tp.github.io/0v/?live=1');
+  const draft=page.locator('#draft'),send=page.getByRole('button',{name:'Gửi tin nhắn',exact:true});
+  const calls=()=>page.evaluate(()=>window.fixture.sends);
+  const open=async i=>{await page.locator('#contacts').getByText(names[i],{exact:true}).click();await page.waitForFunction(room=>document.querySelector('#app')?.dataset.screen==='chat'&&document.querySelector('#messages')?.dataset.liveRoom===room&&!document.querySelector('#composer')?.inert&&!!document.querySelector('#messages [data-live-message-id]'),rooms[i]);};
+  const back=async()=>{await page.getByRole('button',{name:'Về danh bạ',exact:true}).click();await page.locator('#app[data-screen="contacts"]').waitFor();};
+  const submit=async()=>{await send.click();};
+  const review=()=>page.getByRole('dialog',{name:'Xác nhận đúng khách hàng'});
+  const paste=async value=>draft.evaluate((el,value)=>{const ev=new Event('paste',{bubbles:true,cancelable:true});Object.defineProperty(ev,'clipboardData',{value:{getData:k=>k==='text/plain'?value:''}});return !el.dispatchEvent(ev)},value);
+  await open(0);await draft.fill('Bản nháp riêng A');await back();await open(1);assert.equal(await draft.inputValue(),'');
+  await draft.fill('Bản nháp riêng B');await back();await open(0);assert.equal(await draft.inputValue(),'Bản nháp riêng A');
+  assert.equal((await calls()).length,0);
+  // ContentAPI renders multiline text as separate blocks. Use the real message
+  // action menu, whose copy contract preserves the original record verbatim.
+  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.fixture.copied=value}}})});
+  const message=page.locator('[data-live-message-id="'+msg+'"]');
+  await message.press('Shift+F10');
+  const menu=page.getByRole('dialog',{name:'Thao tác tin nhắn'});
+  await menu.getByRole('button',{name:'Sao chép',exact:true}).click();
+  await menu.getByText('Đã sao chép nguyên văn.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.copied),debt);
+  await menu.evaluate(d=>d.close());await menu.waitFor({state:'detached'});
+  await back();await open(1);assert.equal(await draft.inputValue(),'Bản nháp riêng B');
+  assert.equal(await paste(debt),true);assert.equal(await draft.inputValue(),'Bản nháp riêng B');
+  await draft.fill(debt);await submit();await page.getByText(/Đã chặn gửi:/).waitFor();assert.equal((await calls()).length,0);
+  await draft.fill(debt+'\n'+notice);await submit();await page.getByText(/Đã chặn gửi:/).waitFor();assert.equal((await calls()).length,0);
+  await back();await open(0);await draft.fill(debt);await submit();await review().waitFor();assert.equal((await calls()).length,0);
+  // Closing without confirmation cannot send.
+  await review().evaluate(d=>d.close());await review().waitFor({state:'detached'});assert.equal((await calls()).length,0);assert.equal(await draft.inputValue(),debt);
+  // Approval for a stale body is rejected even if a script changes the textarea.
+  await submit();await review().waitFor();await draft.evaluate(el=>{el.value+=' thay đổi';el.dispatchEvent(new Event('input',{bubbles:true}))});await review().getByRole('button',{name:'Xác nhận gửi cho '+names[0],exact:true}).click();await review().waitFor({state:'detached'});assert.equal((await calls()).length,0);
+  // Long unknown input: explicit review, no automatic RPC.
+  await draft.fill('x'.repeat(5191));await submit();await review().waitFor();assert.equal((await calls()).length,0);await review().evaluate(d=>d.close());await review().waitFor({state:'detached'});
+  // Failure/retry of a normal message uses the same key, and B's draft remains untouched.
+  await draft.fill('Tin nhắn thử lại A');await page.evaluate(()=>window.fixture.failNext=true);await submit();await page.getByText(/Chưa xác nhận gửi/).waitFor();assert.equal(await draft.inputValue(),'Tin nhắn thử lại A');
+  await back();await open(1);assert.equal(await draft.inputValue(),debt+'\n'+notice);await back();await open(0);assert.equal(await draft.inputValue(),'Tin nhắn thử lại A');
+  await submit();await page.waitForFunction(()=>window.fixture.sends.length===2);const [first,second]=await calls();assert.equal(first.p_contact_id,ids[0]);assert.deepEqual(second,first);
+  console.log('DRAFT-ISOLATION-01 '+engine.name()+' PASS: separate drafts, foreign paste/send, mixed send, cancel, stale approval, 5191-char review, same-key retry; 0 production calls');
+ }finally{await browser.close()}
+}})().catch(e=>{console.error(e);process.exitCode=1});
