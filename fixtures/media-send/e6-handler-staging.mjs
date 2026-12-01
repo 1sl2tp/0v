@@ -26,15 +26,20 @@ assert.equal(sql("update media_batch_fixture.intent_admission set holder="+q(B)+
 assert.equal(sql("update media_batch_fixture.intent_admission set claimed=true where actor="+q(actor)+" and client_id="+q(client)+" and holder="+q(B)+" returning client_id"),client);
 const current=s=>sql("select allowed from media_batch_fixture.membership where actor="+q(actor)+" and room="+q(room)+" and session_id="+q(s))==="t";
 const reply=(status,value)=>new Response(JSON.stringify(value),{status,headers:{"Content-Type":"application/json"}});
-let ticket=null,loseAck=true;
+let loseAck=true,storageReads=0,identityRace=null;
+const key="actor="+q(actor)+" and client_id="+q(client);
+const loadTicket=()=>{const raw=sql("select row_to_json(t) from media_batch_fixture.e6_ticket t where "+key);return raw?JSON.parse(raw):null};
+const committed=()=>sql("select id from media_batch_fixture.message where actor="+q(actor)+" and client_id="+q(client.slice(3)));
 const original=globalThis.fetch;
-globalThis.fetch=async(url,init)=>{
+// Recreating this transport and the handler discards all request-local state;
+// durable tickets/proof are re-read from PostgreSQL on every request.
+const makeTransport=()=>async(url,init)=>{
  const u=new URL(url);assert.equal(u.origin,base,"no external network");assert.equal(init.redirect,"error");
  const auth=init.headers.Authorization;
  if(u.pathname==="/auth/v1/user"){const s=tokens.get(auth?.slice(7));return s&&current(s)?reply(200,{id:user}):reply(401,{})}
  assert.equal(auth,"Bearer "+service);
  if(u.pathname.startsWith("/storage/v1/object/authenticated/v21-media/")){
-  const data=objectStore.get(u.pathname.split("/v21-media/")[1]);return data?new Response(data.bytes):reply(404,{});
+  const data=objectStore.get(u.pathname.split("/v21-media/")[1]);storageReads++;if(data&&identityRace===u.pathname.split("/v21-media/")[1]){data.version="changed-"+randomUUID();identityRace=null}return data?new Response(data.bytes):reply(404,{});
  }
  assert.equal(u.pathname,"/rest/v1/rpc/v21_media_owner_e6");
  const p=JSON.parse(init.body),s=p.p_verified_claims.session_id;
@@ -47,40 +52,69 @@ globalThis.fetch=async(url,init)=>{
  if(p.p_action==="prepare"){
   const m=p.p_manifest.map(x=>({asset_id:x.id,sha256:x.content_hash,size:x.size_bytes,mime:x.mime_type}));
   if(p.p_body!==body||JSON.stringify(m)!==JSON.stringify(manifest))return reply(403,{});
-  if(ticket){assert.deepEqual(ticket.manifest,p.p_manifest);assert.equal(ticket.session,s)}
-  else ticket={actor,room,client_id:client,session:s,manifest:p.p_manifest,proof:null};
-  return reply(200,{state:ticket.proof?"committed":"pending"});
+  sql("insert into media_batch_fixture.e6_ticket(actor,client_id,room,session_id,auth_user,body,manifest,expires_at) values("+[actor,client,room,s,user,body,JSON.stringify(p.p_manifest)].map(q).join(",")+",clock_timestamp()+interval '15 minutes') on conflict do nothing");
+  const ticket=loadTicket();
+  if(!ticket||ticket.session_id!==s||ticket.auth_user!==user||ticket.room!==room||ticket.body!==body)return reply(403,{});
+  // PostgreSQL jsonb does not preserve object-key order; compare structures.
+  try{assert.deepEqual(ticket.manifest,p.p_manifest)}catch{return reply(403,{})}
+  if(!committed()&&Date.parse(ticket.expires_at)<=Date.now())return reply(403,{});
+  return reply(200,{state:committed()?"committed":ticket.proof?"verified":"pending",expires_at:ticket.expires_at});
  }
- if(!ticket||ticket.session!==s)return reply(403,{});
+ const ticket=loadTicket();
+ if(!ticket||ticket.session_id!==s||ticket.auth_user!==user||ticket.room!==room||(!committed()&&Date.parse(ticket.expires_at)<=Date.now()))return reply(403,{});
  if(p.p_action==="read")return reply(200,ticket);
  if(p.p_action==="identity"){
-  const obj=objectStore.get(p.p_path);return obj?reply(200,{object_id:obj.id,object_version:obj.version}):reply(403,{});
+  const obj=objectStore.get(p.p_path);return obj&&ticket.manifest.some(a=>a.storage_key===p.p_path)?reply(200,{object_id:obj.id,object_version:obj.version}):reply(403,{});
  }
  assert.equal(p.p_action,"finish");
+ const statements=[];
  if(p.p_proof!==null){
   assert.equal(p.p_proof.length,2);
   for(const proof of p.p_proof){const x=images.find(a=>path(a)===proof.storage_key),o=objectStore.get(proof.storage_key);
    assert(x&&o);assert.deepEqual([proof.object_id,proof.object_version,proof.content_hash,proof.size_bytes,proof.mime_type,proof.width_px,proof.height_px],[o.id,o.version,x.sha256,x.size,x.mime,x.width,x.height]);
-   sql("insert into media_batch_fixture.verified values("+[x.id,actor,s,room,x.sha256].map(q).join(",")+","+x.size+","+q(x.mime)+","+q(o.version)+","+x.width+","+x.height+",true) on conflict do nothing");
+   statements.push("insert into media_batch_fixture.verified values("+[x.id,actor,s,room,x.sha256].map(q).join(",")+","+x.size+","+q(x.mime)+","+q(o.version)+","+x.width+","+x.height+",true) on conflict do nothing");
   }
-  ticket.proof=p.p_proof;
+  if(ticket.proof!==null){try{assert.deepEqual(ticket.proof,p.p_proof)}catch{return reply(403,{})}}
+  statements.push("update media_batch_fixture.e6_ticket set proof="+q(JSON.stringify(p.p_proof))+"::jsonb where "+key+" and proof is null");
  }
- const items=manifest.map((m,i)=>({...m,object_version:objectStore.get(path(images[i])).version}));
- const event=JSON.parse(sql("select media_batch_fixture.commit_mock("+[actor,s,room,client.slice(3),body,JSON.stringify(items)].map(q).join(",")+")"));
- const ack={message:{id:event.message_id,client_id:client,body:event.body,conversation_id:event.room,sender_account_id:event.account},media:event.assets.map(x=>({id:x.asset_id,sort_index:x.position,content_hash:x.sha256,message_id:event.message_id}))};
+ const proof=p.p_proof??ticket.proof;
+ if(!Array.isArray(proof)||proof.length!==images.length)return reply(403,{});
+ const items=manifest.map((m,i)=>({...m,object_version:proof[i].object_version}));
+ // All proof rows, ticket proof and existing owner commit run in ONE transaction.
+ // Only the existing commit_mock writes message/asset/event.
+ const event=JSON.parse(sql("begin;"+(statements.length?statements.join(";")+";":"")+"select media_batch_fixture.commit_mock("+[actor,s,room,client.slice(3),body,JSON.stringify(items)].map(q).join(",")+");commit;"));
+ const canonical=JSON.parse(sql("select row_to_json(m) from media_batch_fixture.message m where id="+q(event.message_id)));
+ const rows=JSON.parse(sql("select jsonb_agg(row_to_json(a) order by a.position) from media_batch_fixture.asset a where message_id="+q(event.message_id)));
+ assert.deepEqual([canonical.actor,canonical.room,canonical.session_id,canonical.client_id,canonical.body],[actor,room,s,client.slice(3),body]);
+ assert.deepEqual(rows.map(a=>a.asset_id),images.map(a=>a.id));
+ assert.deepEqual(rows.map(a=>a.sha),images.map(a=>a.sha256));
+ const ack={message:{id:canonical.id,client_id:client,body:canonical.body,conversation_id:canonical.room,sender_account_id:canonical.actor,deleted_at:null},media:rows.map((a,i)=>({id:a.asset_id,sort_index:a.position,content_hash:a.sha,message_id:canonical.id,conversation_id:room,owner_account_id:actor,storage_key:path(images[i]),kind:"image",mime_type:a.mime,size_bytes:Number(a.bytes),width_px:images[i].width,height_px:images[i].height,deleted_at:null}))};
  if(loseAck){loseAck=false;return reply(503,{})}
  return reply(200,ack);
 };
 try{
- const handler=createHandler({base,service,origin});
+ globalThis.fetch=makeTransport();
+ let handler=createHandler({base,service,origin});
+ const restart=()=>{globalThis.fetch=makeTransport();handler=createHandler({base,service,origin})};
  const run=(s,route,data)=>handler(new Request(base+"/functions/v1/v21-media-owner-e6/"+route,{method:"POST",headers:{Origin:origin,Authorization:"Bearer "+bearer(s),"Content-Type":"application/json"},body:JSON.stringify(data)}));
  const prep={room,client_id:client,body,images},fin={room,client_id:client};
  assert.equal((await run(A,"prepare",prep)).status,403);assert.deepEqual(count(),before);
  const response=await run(B,"prepare",prep);assert.equal(response.status,200);assert.deepEqual((await response.json()).paths,images.map(path));
  assert.equal((await run(A,"finish",fin)).status,403);
  for(const x of images)objectStore.set(path(x),{id:randomUUID(),version:"fixture-"+randomUUID(),bytes});
+ restart();assert.equal(loadTicket().session_id,B);assert.equal(loadTicket().proof,null);
+ // Bad second object must leave no message, proof or partial verification.
+ const second=objectStore.get(path(images[1]));second.bytes=Buffer.from(bytes);second.bytes[second.bytes.length-1]^=1;
+ assert.equal((await run(B,"finish",fin)).status,400);assert.deepEqual(count(),before);assert.equal(loadTicket().proof,null);
+ second.bytes=bytes;
+ identityRace=path(images[1]);assert.equal((await run(B,"finish",fin)).status,403);assert.deepEqual(count(),before);assert.equal(loadTicket().proof,null);
+ sql("update media_batch_fixture.e6_ticket set expires_at=clock_timestamp()-interval '1 second' where "+key);
+ assert.equal((await run(B,"finish",fin)).status,403);assert.deepEqual(count(),before);
+ sql("update media_batch_fixture.e6_ticket set expires_at=clock_timestamp()+interval '15 minutes' where "+key);
  assert.equal((await run(B,"finish",fin)).status,503);assert.deepEqual(count(),before.map((n,i)=>n+[1,2,1][i]));
- const retry=await run(B,"finish",fin);assert.equal(retry.status,200);const ack=(await retry.json()).ack;
+ const afterProof=loadTicket().proof;assert.equal(afterProof.length,2);const priorReads=storageReads;
+ restart();assert.deepEqual(loadTicket().proof,afterProof);
+ const retry=await run(B,"finish",fin);assert.equal(storageReads,priorReads,"verified retry must not download bytes again");assert.equal(retry.status,200);const ack=(await retry.json()).ack;
  const canonical=JSON.parse(sql("select row_to_json(m) from media_batch_fixture.message m where id="+q(ack.message.id)));
  assert.deepEqual([canonical.actor,canonical.room,canonical.session_id,canonical.client_id,canonical.body],[actor,room,B,client.slice(3),body]);
  assert.deepEqual(JSON.parse(sql("select jsonb_agg(asset_id order by position) from media_batch_fixture.asset where message_id="+q(ack.message.id))),images.map(x=>x.id));
@@ -89,5 +123,5 @@ try{
  sql("update media_batch_fixture.membership set allowed=false where actor="+q(actor)+" and session_id="+q(B)+" and room="+q(room));
  assert.equal((await run(B,"finish",fin)).status,401);assert.deepEqual(count(),before.map((n,i)=>n+[1,2,1][i]));
  assert(calls.filter(([a,s])=>a==="finish"&&s===B).length===2);
- console.log("ACTION-ONCE E3f EXACT E6 HANDLER PASS: independent synthetic JWTs, pre-ticket grant B, A denied, real PNG verification, lost ACK/retry, existing PG writer one message/two assets/one event, revoke denied; isolated RPC adapter, no production calls");
+ console.log("ACTION-ONCE E3g DURABLE E6 HANDLER PASS: persisted ticket/proof, recreated transport+handler before and after commit, corrupt-second/identity race/expiry denied, lost ACK retry zero Storage byte reads, full canonical ACK, one message/two assets/one event, revoked B denied; isolated RPC adapter only");
 }finally{globalThis.fetch=original}

@@ -5,6 +5,8 @@ create schema media_batch_fixture;
 create table media_batch_fixture.membership(actor text, session_id text, room text, allowed boolean not null, primary key(actor,session_id,room));
 -- Shared-intent fixture metadata only. Ordinary non-shared client keys retain legacy behavior.
 create table media_batch_fixture.intent_admission(actor text not null,room text not null,client_id text not null,binding text not null,issuer text not null,holder text not null,claimed boolean not null,body text not null,manifest jsonb not null,primary key(actor,client_id));
+-- Exact E6 staging RPC adapter metadata, no message writer or production grant.
+create table media_batch_fixture.e6_ticket(actor text not null,client_id text not null,room text not null,session_id text not null,auth_user text not null,body text not null,manifest jsonb not null,proof jsonb,expires_at timestamptz not null,primary key(actor,client_id),foreign key(actor,client_id) references media_batch_fixture.intent_admission(actor,client_id));
 create table media_batch_fixture.verified(
  asset uuid primary key, actor text not null, session_id text not null, room text not null,
  sha text not null check(sha ~ '^[a-f0-9]{64}$'), bytes bigint not null check(bytes between 1 and 15728640),
@@ -69,7 +71,7 @@ begin
  insert into media_batch_fixture.event values(mid,ack);
  return ack;
 end $fn$;
-revoke all on media_batch_fixture.intent_admission from public;
+revoke all on media_batch_fixture.intent_admission,media_batch_fixture.e6_ticket from public;
 revoke all on schema media_batch_fixture from public;
 revoke all on all functions in schema media_batch_fixture from public;
 -- Inputs below are synthetic; no existing chat rows, Storage, financial tables or roles.
