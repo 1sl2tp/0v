@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.302)
+## 00. Chỉ mục rule đang có hiệu lực (v13.304)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2266,3 +2266,7 @@ PR #340 head 567f6ea exact CI 5/5; merge 905d9ff (two-parent merge). Recovery 46
 
 ### UI-UNSLOP-01e — labeled control geometry (E1, 2026-11-30)
 - E0 exact 7fe0f63, job 141915336526: available 27 Chromium records, 6 flags solely for viewer button glyph X (33.828125px Lưu ảnh, 31.125px Chia sẻ), glyph Y=0, both controls 44px tall. Source Button.create declares text plus icon. For labeled controls, measure union of actual text ranges and glyph against padded content box, retain legacy X delta, check containment and glyph/text overlap. Icon-only checks and 1px threshold unchanged. Do not move icon to center of entire labeled button. Actual E1 comparison pending; 48 unsupported/complex paint samples are unknown, not failures or passes. No runtime modification.
+
+
+### UI-DESIGN-SYSTEM-01 — runtime candidate v13.304 (after MEDIA-SEND v13.303)
+- User reference image: monochrome active pill and neutral layered surface. Existing Surface owner: use neutral gradient already verified by #345 swatches for Top/composer/jump/popup, dark opaque gradient + white text only for selected primary directory pill; restore semantic paper/ink for increased contrast/reduced transparency/forced colors. Existing shape, padding, radius, contact row, message A/B palette, keyboard and scroll geometry unchanged: #347 a6443a4 both workflows success, 64 states, 108 unknown targets (32 observed, 76 unresolved), zero sampled below threshold; not evidence of global failure. Do not increase blur or shadow; prior GLASS-05/06 performance budget remains. Add neutral room comparison, preserve all thresholds and verify active ink. KB4 exact versus main; no production SQL/ledger/media writer change. Candidate version reserved after P0 v13.303; no merge/release until P0 publication and rebase, full exact-head CI, device gate as applicable.
