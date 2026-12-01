@@ -1385,36 +1385,29 @@ def make_media_app(owner_factory, verify_image, finish_ticket, uuid_ok, allowed_
 
 
 class E6TransportOwner:
+    def owner_rpc(self,action,claims,room,client=None,**fields):
+        # Exact service-only production RPC over real local PostgREST.
+        return js("/rest/v1/rpc/ci_media_owner_e6",SERVICE,"POST",dict(p_action=action,p_verified_claims=claims,p_room=room,p_client_id=client,**fields))
     def authorize(self,credential,room):
-        # Real local Auth verifies token before trusted DB context is set.
+        # Auth server verifies bearer; only server-derived claims reach RPC.
         auth_user=js("/auth/v1/user",credential)["id"]
         claims=e5_claims(credential,auth_user)
-        scope=sql("begin; "+e5_context(claims)+e5_resolve(room)+"; rollback;")
-        if not scope: raise PermissionError("scope")
-        account,session,contact=scope.split(":")
+        scope=self.owner_rpc("scope",claims,room)
         self.auth_user=auth_user
-        return dict(account=account,session=session,contact=contact,claims=claims)
+        return dict(**scope,claims=claims)
     def reserve_verified(self,credential,room,client,body,manifest):
         scope=self.authorize(credential,room)
-        raw=sql("begin; "+e5_context(scope["claims"])+"select ci_media_private.reserve_0v_media_e6("+",".join(map(q,(room,client,body,json.dumps(manifest))))+"); commit;")
-        return json.loads(raw)
+        return self.owner_rpc("prepare",scope["claims"],room,client,p_body=body,p_manifest=manifest)
     def read_ticket(self,scope,room,client):
-        raw=sql("begin; "+e5_context(scope["claims"])+"select to_jsonb(t) from ci_media_private.media_0v_ticket_e5 t join ci_media_private.resolve_0v_media_admin("+q(room)+") s on t.actor=s.account_id and t.contact_id=s.contact_id and t.auth_session_id=s.auth_session_id where t.room="+q(room)+" and t.client_id="+q(client)+" and t.auth_user_id=auth.uid() and t.actor_version=(select version from ci_media_private.e5_accounts where id=s.account_id) and t.contact_version=(select version from ci_media_private.e5_accounts where id=s.contact_id) and (t.receipt is not null or t.expires_at>clock_timestamp()); rollback;")
-        if not raw: raise PermissionError("ticket")
-        return json.loads(raw)
+        self.current=(scope["claims"],room,client)
+        return self.owner_rpc("read",*self.current)
     def object_identity(self,path):
-        raw=sql("select json_build_object('object_id',id,'object_version',version) from storage.objects where bucket_id='ci-media-e5' and name="+q(path)+" and owner_id="+q(self.auth_user))
-        if not raw: raise PermissionError("object missing")
-        return json.loads(raw)
+        return self.owner_rpc("identity",*self.current,p_path=path)
     def read_bounded(self,path,size):
         return req("/storage/v1/object/authenticated/ci-media-e5/"+path,SERVICE,limit=size)
     def commit_verified(self,credential,room,client,proof):
-        # One transaction: current authenticated caller -> ticket lock ->
-        # exact verified proof (if not already persisted) -> existing E5 commit.
         scope=self.authorize(credential,room)
-        proof_sql="null::jsonb" if proof is None else q(json.dumps(proof))+"::jsonb"
-        stmt="begin; "+e5_context(scope["claims"])+" do $finish$ declare s record; t ci_media_private.media_0v_ticket_e5%rowtype; p jsonb:="+proof_sql+"; begin select * into strict s from ci_media_private.resolve_0v_media_admin("+q(room)+"); select * into strict t from ci_media_private.media_0v_ticket_e5 where actor=s.account_id and client_id="+q(client)+" for update; if p is not null then if t.proof is null then perform ci_media_private.attest_0v_media_e6("+q(room)+",t.client_id,t.body,t.manifest,p); elsif t.proof is distinct from p then raise exception 'media_proof_conflict'; end if; end if; end $finish$; select ci_media_private.commit_0v_media_e5("+q(room)+",t.client_id,t.body,t.manifest) from ci_media_private.media_0v_ticket_e5 t where t.actor="+q(scope["account"])+" and t.client_id="+q(client)+"; commit;"
-        return json.loads(sql(stmt))
+        return self.owner_rpc("finish",scope["claims"],room,client,p_proof=proof)
 
 def e6_finish(batch,token=a2,extra=None):
     request=dict(room=e5_room,client_id=batch[0])
@@ -1844,6 +1837,162 @@ for role in ("anon","authenticated"):
     assert sql("select has_schema_privilege("+q(role)+",'ci_media_private','usage')")=="f"
     assert sql("select has_table_privilege("+q(role)+",'ci_media_private.media_0v_ticket_e5','insert,update,delete')")=="f"
 print("LOCAL E5 PRIVATE ACL PASS",flush=True)
+# Production owner RPC exact candidate with local names only.
+sql("""
+-- MEDIA-SEND production owner binding candidate. NOT APPLIED.
+-- Trusted server only: validate original bearer with Auth server first,
+-- check verified user id matches signed JWT sub, then forward verified claims.
+-- The service-role credential is NEVER returned or passed to the browser.
+-- Deploy after exact integration CI and before enabling runtime. No second writer.
+CREATE FUNCTION public.ci_media_owner_e6(p_action text,p_verified_claims jsonb,p_room uuid,p_client_id text,p_body text DEFAULT NULL,p_manifest jsonb DEFAULT NULL,p_proof jsonb DEFAULT NULL,p_path text DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO '' AS $owner_e6$
+DECLARE
+ s record;
+ t ci_media_private.media_0v_ticket_e5%rowtype;
+ result jsonb;
+ old_claims text:=current_setting('request.jwt.claims',true);
+ old_claim text:=current_setting('request.jwt.claim',true);
+ old_sub text:=current_setting('request.jwt.claim.sub',true);
+BEGIN
+ -- Grants are the first boundary; verify the incoming server role as well
+ -- before replacing request-local claims for the original caller.
+ IF (auth.jwt()->>'role') IS DISTINCT FROM 'service_role'
+ OR jsonb_typeof(p_verified_claims) IS DISTINCT FROM 'object'
+ OR (p_action IS DISTINCT FROM 'scope' AND (p_client_id IS NULL OR p_client_id !~ '^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
+ THEN RAISE EXCEPTION 'media_owner_denied' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('request.jwt.claim','',true);
+ PERFORM set_config('request.jwt.claim.sub','',true);
+ PERFORM set_config('request.jwt.claims',p_verified_claims::text,true);
+ SELECT * INTO STRICT s FROM ci_media_private.resolve_0v_media_admin(p_room);
+ IF p_action='scope' THEN
+  IF p_client_id IS NOT NULL OR p_body IS NOT NULL OR p_manifest IS NOT NULL OR p_proof IS NOT NULL OR p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+  result:=jsonb_build_object('account',s.account_id,'session',s.auth_session_id,'contact',s.contact_id);
+ ELSIF p_action='prepare' THEN
+  IF p_proof IS NOT NULL OR p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+  result:=ci_media_private.reserve_0v_media_e6(p_room,p_client_id,p_body,p_manifest);
+ ELSE
+  IF p_body IS NOT NULL OR p_manifest IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+  -- Scope and revision fence even for read and committed receipt.
+  IF p_action='finish' THEN
+   SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5
+   WHERE actor=s.account_id AND client_id=p_client_id FOR UPDATE;
+  ELSE
+   SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5
+   WHERE actor=s.account_id AND client_id=p_client_id FOR SHARE;
+  END IF;
+  IF t.room IS DISTINCT FROM p_room OR t.contact_id IS DISTINCT FROM s.contact_id
+  OR t.auth_session_id IS DISTINCT FROM s.auth_session_id OR t.auth_user_id IS DISTINCT FROM auth.uid()
+  OR t.actor_version IS DISTINCT FROM (SELECT version FROM ci_media_private.e5_accounts WHERE id=s.account_id)
+  OR t.contact_version IS DISTINCT FROM (SELECT version FROM ci_media_private.e5_accounts WHERE id=s.contact_id)
+  OR (t.receipt IS NULL AND t.expires_at<=clock_timestamp())
+  THEN RAISE EXCEPTION 'media_owner_ticket_denied' USING ERRCODE='42501'; END IF;
+  IF p_action='read' THEN
+   IF p_proof IS NOT NULL OR p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+   result:=jsonb_build_object('actor',t.actor,'room',t.room,'client_id',t.client_id,
+    'manifest',t.manifest,'proof',t.proof,'state',CASE WHEN t.receipt IS NOT NULL THEN 'committed' WHEN t.proof IS NOT NULL THEN 'verified' ELSE 'pending' END);
+  ELSIF p_action='identity' THEN
+   IF p_proof IS NOT NULL OR p_path IS NULL
+   OR NOT (t.manifest @> jsonb_build_array(jsonb_build_object('storage_key',p_path)))
+   THEN RAISE EXCEPTION 'media_owner_path_denied' USING ERRCODE='42501'; END IF;
+   SELECT jsonb_build_object('object_id',o.id,'object_version',o.version)
+   INTO STRICT result FROM storage.objects o
+   WHERE o.bucket_id='ci-media-e5' AND o.name=p_path AND o.owner_id=auth.uid()::text
+   AND (to_jsonb(o)->>'archived_at') IS NULL AND NOT coalesce((to_jsonb(o)->>'is_delete_marker')::boolean,false);
+  ELSIF p_action='finish' THEN
+   IF p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+   IF p_proof IS NOT NULL THEN
+    IF t.proof IS NULL THEN
+     PERFORM ci_media_private.attest_0v_media_e6(p_room,t.client_id,t.body,t.manifest,p_proof);
+    ELSIF t.proof IS DISTINCT FROM p_proof THEN RAISE EXCEPTION 'media_proof_conflict'; END IF;
+   END IF;
+   result:=ci_media_private.commit_0v_media_e5(p_room,t.client_id,t.body,t.manifest);
+  ELSE RAISE EXCEPTION 'media_owner_action';
+  END IF;
+ END IF;
+ PERFORM set_config('request.jwt.claims',coalesce(old_claims,''),true);
+ PERFORM set_config('request.jwt.claim',coalesce(old_claim,''),true);
+ PERFORM set_config('request.jwt.claim.sub',coalesce(old_sub,''),true);
+ RETURN result;
+END;
+$owner_e6$;
+REVOKE ALL ON FUNCTION public.ci_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.ci_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text) TO service_role;
+-- Private helpers remain inaccessible even to service_role. This single
+-- gateway is the only planned RPC; no public client gets proof authority.
+-- On error PostgreSQL rolls back local context and transaction.
+))
+ THEN RAISE EXCEPTION 'media_owner_denied' USING ERRCODE='42501'; END IF;
+ PERFORM set_config('request.jwt.claim','',true);
+ PERFORM set_config('request.jwt.claim.sub','',true);
+ PERFORM set_config('request.jwt.claims',p_verified_claims::text,true);
+ SELECT * INTO STRICT s FROM ci_media_private.resolve_0v_media_admin(p_room);
+ IF p_action='prepare' THEN
+  IF p_proof IS NOT NULL OR p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+  result:=ci_media_private.reserve_0v_media_e6(p_room,p_client_id,p_body,p_manifest);
+ ELSE
+  IF p_body IS NOT NULL OR p_manifest IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+  -- Scope and revision fence even for read and committed receipt.
+  IF p_action='finish' THEN
+   SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5
+   WHERE actor=s.account_id AND client_id=p_client_id FOR UPDATE;
+  ELSE
+   SELECT * INTO STRICT t FROM ci_media_private.media_0v_ticket_e5
+   WHERE actor=s.account_id AND client_id=p_client_id FOR SHARE;
+  END IF;
+  IF t.room IS DISTINCT FROM p_room OR t.contact_id IS DISTINCT FROM s.contact_id
+  OR t.auth_session_id IS DISTINCT FROM s.auth_session_id OR t.auth_user_id IS DISTINCT FROM auth.uid()
+  OR t.actor_version IS DISTINCT FROM (SELECT version FROM ci_media_private.e5_accounts WHERE id=s.account_id)
+  OR t.contact_version IS DISTINCT FROM (SELECT version FROM ci_media_private.e5_accounts WHERE id=s.contact_id)
+  OR (t.receipt IS NULL AND t.expires_at<=clock_timestamp())
+  THEN RAISE EXCEPTION 'media_owner_ticket_denied' USING ERRCODE='42501'; END IF;
+  IF p_action='read' THEN
+   IF p_proof IS NOT NULL OR p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+   result:=jsonb_build_object('actor',t.actor,'room',t.room,'client_id',t.client_id,
+    'manifest',t.manifest,'proof',t.proof,'state',CASE WHEN t.receipt IS NOT NULL THEN 'committed' WHEN t.proof IS NOT NULL THEN 'verified' ELSE 'pending' END);
+  ELSIF p_action='identity' THEN
+   IF p_proof IS NOT NULL OR p_path IS NULL
+   OR NOT (t.manifest @> jsonb_build_array(jsonb_build_object('storage_key',p_path)))
+   THEN RAISE EXCEPTION 'media_owner_path_denied' USING ERRCODE='42501'; END IF;
+   SELECT jsonb_build_object('object_id',o.id,'object_version',o.version)
+   INTO STRICT result FROM storage.objects o
+   WHERE o.bucket_id='ci-media-e5' AND o.name=p_path AND o.owner_id=auth.uid()::text
+   AND (to_jsonb(o)->>'archived_at') IS NULL AND NOT coalesce((to_jsonb(o)->>'is_delete_marker')::boolean,false);
+  ELSIF p_action='finish' THEN
+   IF p_path IS NOT NULL THEN RAISE EXCEPTION 'media_owner_fields'; END IF;
+   IF p_proof IS NOT NULL THEN
+    IF t.proof IS NULL THEN
+     PERFORM ci_media_private.attest_0v_media_e6(p_room,t.client_id,t.body,t.manifest,p_proof);
+    ELSIF t.proof IS DISTINCT FROM p_proof THEN RAISE EXCEPTION 'media_proof_conflict'; END IF;
+   END IF;
+   result:=ci_media_private.commit_0v_media_e5(p_room,t.client_id,t.body,t.manifest);
+  ELSE RAISE EXCEPTION 'media_owner_action';
+  END IF;
+ END IF;
+ PERFORM set_config('request.jwt.claims',coalesce(old_claims,''),true);
+ PERFORM set_config('request.jwt.claim',coalesce(old_claim,''),true);
+ PERFORM set_config('request.jwt.claim.sub',coalesce(old_sub,''),true);
+ RETURN result;
+END;
+$owner_e6$;
+REVOKE ALL ON FUNCTION public.ci_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.ci_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text) TO service_role;
+-- Private helpers remain inaccessible even to service_role. This single
+-- gateway is the only planned RPC; no public client gets proof authority.
+-- On error PostgreSQL rolls back local context and transaction.
+
+notify pgrst,'reload schema';
+""")
+fn="public.ci_media_owner_e6(text,jsonb,uuid,text,text,jsonb,jsonb,text)"
+for role in ("anon","authenticated"):
+    assert sql("select has_function_privilege("+q(role)+","+q(fn)+",'execute')")=="f"
+assert sql("select has_function_privilege('service_role',"+q(fn)+",'execute')")=="t"
+rpc="/rest/v1/rpc/ci_media_owner_e6"
+rpc_scope=dict(p_action="scope",p_verified_claims=e5_verified,p_room=e5_room,p_client_id=None)
+for token in (None,a1,a2,b2):
+    req(rpc,token,"POST",rpc_scope,deny=True)
+assert js(rpc,SERVICE,"POST",rpc_scope)["account"]==e5_admin
+print("LOCAL E6 OWNER RPC ACL PASS service only; all browser roles denied",flush=True)
+
 def e5_effect_counts():
     return tuple(int(sql("select count(*) from "+table)) for table in ("public.ci_e5_sync_events","ci_media_private.e5_zalo_outbox","ci_media_private.e5_push_outbox","ci_media_private.e5_bank_probe"))
 
