@@ -1280,6 +1280,110 @@ def finish_ticket(credential, request, owner, verify_image):
     return owner.commit_verified(credential, room, client, proof)
 
 
+"""E6 HTTP boundary candidate for trusted CHAT media owner. NOT DEPLOYED.
+No DB/service credentials, public SQL grants or second writer in this module.
+The host supplies an authenticated, least-privilege owner per request.
+"""
+import json
+import re
+
+MAX_REQUEST = 65536
+TOKEN = re.compile(r"Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+def make_media_app(owner_factory, verify_image, finish_ticket, uuid_ok, allowed_origin):
+    if not isinstance(allowed_origin, str) or not allowed_origin.startswith("https://") or allowed_origin.endswith("/"):
+        raise ValueError("explicit HTTPS origin required")
+    def app(environ, start_response):
+        origin = environ.get("HTTP_ORIGIN", "")
+        headers = [("Content-Type", "application/json; charset=utf-8"),
+                   ("Cache-Control", "no-store"), ("Vary", "Origin"),
+                   ("X-Content-Type-Options", "nosniff")]
+        if origin == allowed_origin:
+            headers += [("Access-Control-Allow-Origin", allowed_origin),
+                        ("Access-Control-Allow-Methods", "POST, OPTIONS"),
+                        ("Access-Control-Allow-Headers", "Authorization, Content-Type")]
+        def reply(status, value):
+            body = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            start_response(status, headers + [("Content-Length", str(len(body)))])
+            return [body]
+        if origin and origin != allowed_origin:
+            return reply("403 Forbidden", {"ok": False, "code": "origin_denied"})
+        path = environ.get("PATH_INFO")
+        method = environ.get("REQUEST_METHOD")
+        if path not in ("/media/prepare", "/media/finish") or environ.get("QUERY_STRING"):
+            return reply("404 Not Found", {"ok": False, "code": "not_found"})
+        if method == "OPTIONS" and origin == allowed_origin:
+            return reply("200 OK", {"ok": True})
+        if method != "POST":
+            return reply("405 Method Not Allowed", {"ok": False, "code": "method_denied"})
+        auth = TOKEN.fullmatch(environ.get("HTTP_AUTHORIZATION", ""))
+        if auth is None or len(auth.group(1)) > 16384:
+            return reply("401 Unauthorized", {"ok": False, "code": "authentication_required"})
+        if environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower() != "application/json":
+            return reply("415 Unsupported Media Type", {"ok": False, "code": "content_type"})
+        try:
+            raw_length = environ.get("CONTENT_LENGTH", "")
+            if not raw_length.isascii() or not raw_length.isdecimal() or not 1 <= int(raw_length) <= MAX_REQUEST:
+                raise ValueError("request size")
+            raw = environ["wsgi.input"].read(int(raw_length))
+            if len(raw) != int(raw_length):
+                raise ValueError("truncated request")
+            body = json.loads(raw, object_pairs_hook=unique_object)
+            if not isinstance(body, dict):
+                raise ValueError("request")
+            credential = auth.group(1)
+            owner = owner_factory()
+            if path == "/media/finish":
+                ack = finish_ticket(credential, body, owner, verify_image)
+                return reply("200 OK", {"ok": True, "ack": ack})
+            # Client submits image metadata only. Server derives canonical
+            # account/path, order and ticket scope; no proof or actor accepted.
+            if set(body) != {"room", "client_id", "body", "images"}:
+                raise ValueError("fields")
+            room, client, message, images = body["room"], body["client_id"], body["body"], body["images"]
+            if (not uuid_ok(room) or not isinstance(client, str) or not client.startswith("0v:")
+                    or not uuid_ok(client[3:]) or not isinstance(message, str)
+                    or len(message) > 8000 or message != message.strip(" ")
+                    or not isinstance(images, list) or not 1 <= len(images) <= 8):
+                raise ValueError("manifest")
+            scope = owner.authorize(credential, room)
+            actor = scope["account"]
+            if not uuid_ok(actor):
+                raise PermissionError("scope")
+            manifest, seen = [], set()
+            for i, image in enumerate(images):
+                if not isinstance(image, dict) or set(image) != {"id", "sha256", "size", "mime", "width", "height"}:
+                    raise ValueError("image fields")
+                aid, size, mime, w, h, digest = (image[k] for k in ("id","size","mime","width","height","sha256"))
+                if (not uuid_ok(aid) or aid in seen or type(size) is not int or not 1 <= size <= 15728640
+                        or mime not in ("image/jpeg","image/png") or type(w) is not int or type(h) is not int
+                        or not 1 <= w <= 4096 or not 1 <= h <= 4096 or w*h > 4000000
+                        or not isinstance(digest,str) or re.fullmatch(r"[0-9a-f]{64}",digest) is None):
+                    raise ValueError("image")
+                seen.add(aid)
+                manifest.append(dict(id=aid,kind="image",storage_key="/".join((actor,room,aid)),
+                    mime_type=mime,size_bytes=size,content_hash=digest,width_px=w,height_px=h,sort_index=i))
+            reserved = owner.reserve_verified(credential, room, client, message, manifest)
+            # Only exact immutable paths, state and expiry are exposed.
+            return reply("200 OK", {"ok": True, "state": reserved["state"], "expires_at": reserved["expires_at"],
+                "paths": [item["storage_key"] for item in manifest]})
+        except PermissionError:
+            return reply("403 Forbidden", {"ok": False, "code": "media_denied"})
+        except (ValueError, TypeError, UnicodeError):
+            return reply("400 Bad Request", {"ok": False, "code": "media_invalid"})
+        except Exception:
+            # Owner errors must not disclose SQL, keys, tokens or private paths.
+            return reply("503 Service Unavailable", {"ok": False, "code": "media_unavailable"})
+    return app
+
+
 class E6TransportOwner:
     def authorize(self,credential,room):
         # Real local Auth verifies token before trusted DB context is set.
@@ -1290,6 +1394,10 @@ class E6TransportOwner:
         account,session,contact=scope.split(":")
         self.auth_user=auth_user
         return dict(account=account,session=session,contact=contact,claims=claims)
+    def reserve_verified(self,credential,room,client,body,manifest):
+        scope=self.authorize(credential,room)
+        raw=sql("begin; "+e5_context(scope["claims"])+"select ci_media_private.reserve_0v_media_e6("+",".join(map(q,(room,client,body,json.dumps(manifest))))+"); commit;")
+        return json.loads(raw)
     def read_ticket(self,scope,room,client):
         raw=sql("begin; "+e5_context(scope["claims"])+"select to_jsonb(t) from ci_media_private.media_0v_ticket_e5 t join ci_media_private.resolve_0v_media_admin("+q(room)+") s on t.actor=s.account_id and t.contact_id=s.contact_id and t.auth_session_id=s.auth_session_id where t.room="+q(room)+" and t.client_id="+q(client)+" and t.auth_user_id=auth.uid() and t.actor_version=(select version from ci_media_private.e5_accounts where id=s.account_id) and t.contact_version=(select version from ci_media_private.e5_accounts where id=s.contact_id) and (t.receipt is not null or t.expires_at>clock_timestamp()); rollback;")
         if not raw: raise PermissionError("ticket")
@@ -1312,6 +1420,70 @@ def e6_finish(batch,token=a2,extra=None):
     request=dict(room=e5_room,client_id=batch[0])
     if extra:request.update(extra)
     return finish_ticket(token,request,E6TransportOwner(),verify_general_image)
+
+# WSGI adapter receives real HTTP over loopback. No production listener.
+from wsgiref.simple_server import make_server, WSGIRequestHandler, WSGIServer
+from socketserver import ThreadingMixIn
+import threading
+class QuietMediaHandler(WSGIRequestHandler):
+    def log_message(self,*args): pass
+class MediaTestServer(ThreadingMixIn,WSGIServer):
+    daemon_threads=True
+def e6_http_acceptance():
+    origin="https://0v.example.invalid"
+    app=make_media_app(E6TransportOwner,verify_general_image,finish_ticket,uuid_ok,origin)
+    server=make_server("127.0.0.1",0,app,server_class=MediaTestServer,handler_class=QuietMediaHandler)
+    thread=threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    base="http://127.0.0.1:"+str(server.server_port)
+    def call(route,body,token=a2,origin_header=origin,method="POST",raw=None,ctype="application/json"):
+        headers={"Content-Type":ctype,"Origin":origin_header}
+        if token:headers["Authorization"]="Bearer "+token
+        data=raw if raw is not None else json.dumps(body).encode()
+        request=Request(base+route,data=data if method=="POST" else None,headers=headers,method=method)
+        try:
+            with opener.open(request,timeout=30) as resp:
+                return resp.status,json.loads(resp.read()),resp.headers
+        except HTTPError as err:
+            return err.code,json.loads(err.read()),err.headers
+    paths=[]
+    try:
+        for n in (1,8):
+            batch=e5_make(n); client,body,manifest,blobs=batch
+            prepare=dict(room=e5_room,client_id=client,body=body,images=[dict(id=m["id"],sha256=m["content_hash"],size=m["size_bytes"],mime=m["mime_type"],width=m["width_px"],height=m["height_px"]) for m in manifest])
+            finish=dict(room=e5_room,client_id=client)
+            before=e5_counts(); effects=e5_effect_counts()
+            assert call("/media/prepare",prepare,token=None)[0]==401
+            assert call("/media/prepare",prepare,origin_header="https://other.invalid")[0]==403
+            assert call("/media/prepare",prepare,raw=b'{"room":1,"room":2}')[0]==400
+            assert call("/media/prepare",prepare,raw=b"x"*65537)[0]==400
+            assert call("/media/prepare",prepare,ctype="text/plain")[0]==415
+            assert call("/media/prepare",prepare,method="OPTIONS")[2]["Access-Control-Allow-Origin"]==origin
+            assert call("/media/prepare",{**prepare,"proof":[]})[0]==400
+            assert call("/media/prepare",prepare,token=a1)[0] in (403,503)
+            assert call("/media/prepare",prepare,token=b2)[0] in (403,503)
+            code,res,headers=call("/media/prepare",prepare)
+            assert code==200 and res["ok"] and res["state"]=="pending" and headers["Cache-Control"]=="no-store"
+            assert res["paths"]==[m["storage_key"] for m in manifest]
+            paths.extend(res["paths"])
+            assert call("/media/prepare",prepare)[1]==res
+            assert call("/media/prepare",{**prepare,"body":body+" changed"})[0]!=200
+            assert call("/media/finish",{**finish,"proof":[]})[0]==400
+            assert call("/media/finish",finish)[0]!=200
+            for m,blob in zip(manifest,blobs):
+                req("/storage/v1/object/ci-media-e5/"+m["storage_key"],a2,"POST",blob,m["mime_type"])
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                answers=list(ex.map(lambda _:call("/media/finish",finish),range(2)))
+            assert all(x[0]==200 and x[1]["ok"] for x in answers) and answers[0][1]==answers[1][1]
+            assert call("/media/finish",finish)[1]==answers[0][1]
+            assert e5_counts()==(before[0]+1,before[1]+n)
+            assert e5_effect_counts()==(effects[0]+2*(n+1),effects[1]+2,effects[2],effects[3])
+            print("LOCAL E6 HTTP PREPARE/FINISH PASS n="+str(n)+" concurrent exact ACK",flush=True)
+    finally:
+        server.shutdown();server.server_close();thread.join(timeout=5)
+        if paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":paths})
+        assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
+        print("LOCAL E6 HTTP CLEANUP PASS",flush=True)
 
 def e5_call(batch,legacy=False):
     client,body,manifest,_=batch
@@ -1923,3 +2095,7 @@ finally:
     if e5_browser_paths:req("/storage/v1/object/ci-media-e5",SERVICE,"DELETE",{"prefixes":e5_browser_paths})
     assert sql("select count(*) from storage.objects where bucket_id='ci-media-e5'")=="0"
     print("LOCAL E5 BROWSER STORAGE CLEANUP PASS",flush=True)
+
+# Reset only isolated fixture authorization before HTTP acceptance.
+sql("update ci_media_private.e5_accounts set locked_at=null,deleted_at=null where id="+q(e5_contact))
+e6_http_acceptance()
