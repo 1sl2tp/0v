@@ -10,7 +10,7 @@ create table media_batch_fixture.e6_object(storage_key text primary key,object_i
 -- Test-only service role. Claims are supplied by the fixture Auth adapter; not real Supabase Auth.
 create function media_batch_fixture.v21_media_owner_e6(p_action text,p_verified_claims jsonb,p_room uuid,p_client_id text,p_body text default null,p_manifest jsonb default null,p_proof jsonb default null,p_path text default null)
 returns jsonb language plpgsql security definer set search_path='' as $fn$
-declare s media_batch_fixture.e6_session; target media_batch_fixture.e6_session; r media_batch_fixture.e6_scope; f media_batch_fixture.e6_fence; t media_batch_fixture.e6_ticket; o media_batch_fixture.e6_object;
+declare ad media_batch_fixture.intent_admission; s media_batch_fixture.e6_session; target media_batch_fixture.e6_session; r media_batch_fixture.e6_scope; f media_batch_fixture.e6_fence; t media_batch_fixture.e6_ticket; o media_batch_fixture.e6_object;
  k uuid; a jsonb; z jsonb; i int; items jsonb:='[]'; event jsonb; ack jsonb; mid uuid; done boolean; proof jsonb; keypath text;
 begin
  if current_setting('role',true) is distinct from 'e6_fixture_rpc_service' or jsonb_typeof(p_verified_claims) is distinct from 'object'
@@ -31,6 +31,8 @@ begin
  if p_client_id is null or p_client_id !~ '^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then raise exception 'owner_client' using errcode='42501'; end if;
  k:=substring(p_client_id from 4)::uuid;
  perform pg_advisory_xact_lock(hashtextextended('batch:'||s.actor||':'||k::text,0));
+ -- The lock may have waited past either expiry; do not admit a stale caller.
+ if s.not_after<=clock_timestamp() or (p_verified_claims->>'exp')::numeric<=extract(epoch from clock_timestamp()) then raise exception 'owner_expired_after_lock' using errcode='42501'; end if;
  if p_action in ('issue_intent','prepare') then
   if p_proof is not null or p_path is not null or p_body is null or char_length(p_body)>8000 or p_body<>btrim(p_body) or jsonb_typeof(p_manifest) is distinct from 'array' then raise exception 'owner_fields' using errcode='42501'; end if;
   if jsonb_array_length(p_manifest) not between 1 and 8 then raise exception 'owner_manifest' using errcode='42501'; end if;
@@ -44,6 +46,13 @@ begin
   end loop;
  elsif p_body is not null or (p_action<>'handoff_intent' and p_manifest is not null) then raise exception 'owner_fields' using errcode='42501'; end if;
  if p_action='issue_intent' then
+  -- Exact issue replay after lost response: read only, no new admission, no transfer.
+  select * into ad from media_batch_fixture.intent_admission where actor=s.actor and client_id=p_client_id for update;
+  if found then
+   select * into f from media_batch_fixture.e6_fence where actor=s.actor and client_id=p_client_id for update;
+   if not found or (f.room,f.contact,f.actor_version,f.contact_version) is distinct from (r.room,r.contact,r.actor_version,r.contact_version) or (ad.issuer,ad.holder,ad.room,ad.body,ad.issue_auth_user,ad.issue_full_manifest) is distinct from (s.session_id,s.session_id,r.room,p_body,s.auth_user,p_manifest) or ad.claimed or ad.issue_expires_at is null or ad.issue_expires_at<=clock_timestamp() then raise exception 'owner_issue_conflict' using errcode='42501'; end if;
+   return jsonb_build_object('client_id',p_client_id);
+  end if;
   perform media_batch_fixture.issue_intent(s.actor,s.session_id,s.auth_user,r.room,k,p_body,p_manifest);
   insert into media_batch_fixture.e6_fence values(s.actor,p_client_id,r.room,r.contact,r.actor_version,r.contact_version);
   return jsonb_build_object('client_id',p_client_id);
@@ -54,6 +63,12 @@ begin
   if p_proof is not null or p_path is not null or jsonb_typeof(p_manifest) is distinct from 'object' or (select count(*) from jsonb_object_keys(p_manifest))<>1 or not(p_manifest ? 'target_session') then raise exception 'owner_fields' using errcode='42501'; end if;
   select * into target from media_batch_fixture.e6_session where session_id=p_manifest->>'target_session' and actor=s.actor and auth_user=s.auth_user and aal='aal2' and not_after>clock_timestamp() for share;
   if not found then return jsonb_build_object('transferred',false); end if;
+  -- Repeat the same successful handoff while still unclaimed; do not grant another target.
+  select * into ad from media_batch_fixture.intent_admission where actor=s.actor and client_id=p_client_id for update;
+  if found and s.session_id<>target.session_id and (ad.issuer,ad.holder,ad.room,ad.issue_auth_user) is not distinct from (s.session_id,target.session_id,r.room,s.auth_user) and not ad.claimed and ad.issue_expires_at>clock_timestamp() then
+   perform 1 from media_batch_fixture.membership where actor=s.actor and session_id=target.session_id and room=r.room and allowed for share;
+   if found then return jsonb_build_object('transferred',true); end if;
+  end if;
   return jsonb_build_object('transferred',media_batch_fixture.handoff_intent(s.actor,s.session_id,s.auth_user,target.session_id,r.room,k));
  elsif p_action='prepare' then
   return media_batch_fixture.prepare_intent_ticket(s.actor,s.session_id,s.auth_user,r.room,k,p_body,p_manifest);

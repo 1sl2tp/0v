@@ -120,11 +120,12 @@ try{
  assert.equal((await run(B,"prepare",prep)).status,403);
  if(dbOwner){const claim=JSON.parse(Buffer.from(bearer(A).split(".")[1],"base64url").toString());const req={p_action:"scope",p_verified_claims:claim,p_room:room};assert.throws(()=>rpcSQL(req,"e6_fixture_untrusted"));assert.throws(()=>rpcSQL({...req,p_verified_claims:{...claim,aal:"aal1"}}));assert.throws(()=>rpcSQL({...req,p_verified_claims:{...claim,exp:1}}));sql("update media_batch_fixture.e6_session set aal='aal1' where session_id="+q(A));assert.equal((await run(A,"issue",prep)).status,403);sql("update media_batch_fixture.e6_session set aal='aal2' where session_id="+q(A));}
  const issued=await lifecycle(A,"issue_intent",{p_body:body,p_manifest:fullManifest});assert.equal(issued.status,200);assert.equal((await issued.json()).client_id,client);
- assert.equal((await lifecycle(A,"issue_intent",{p_body:body,p_manifest:fullManifest})).status,403);
+ const issueReplay=await lifecycle(A,"issue_intent",{p_body:body,p_manifest:fullManifest});assert.equal(issueReplay.status,dbOwner?200:403);if(dbOwner){assert.equal((await issueReplay.json()).client_id,client);assert.equal((await run(A,"issue",{...prep,body:"changed"})).status,403);assert.equal(sql("select count(*) from media_batch_fixture.intent_admission where "+key),"1");}
  assert.equal((await run(B,"prepare",prep)).status,403);assert.equal(loadTicket(),null);
  const foreign=await lifecycle(A,"handoff_intent",{p_manifest:{target_session:randomUUID()}});assert.equal((await foreign.json()).transferred,false);
  if(dbOwner){sql("update media_batch_fixture.e6_session set aal='aal1' where session_id="+q(B));assert.equal((await (await lifecycle(A,"handoff_intent",{p_manifest:{target_session:B}})).json()).transferred,false);sql("update media_batch_fixture.e6_session set aal='aal2' where session_id="+q(B));}
  const grant=await lifecycle(A,"handoff_intent",{p_manifest:{target_session:B}});assert.equal((await grant.json()).transferred,true);
+ if(dbOwner){const replay=await lifecycle(A,"handoff_intent",{p_manifest:{target_session:B}});assert.equal((await replay.json()).transferred,true);assert.equal((await run(A,"issue",prep)).status,403);assert.equal(loadTicket(),null);}
  assert.equal((await run(A,"prepare",prep)).status,403);assert.deepEqual(count(),before);
  // Expired or changed full manifest must not consume the unclaimed admission.
  sql("update media_batch_fixture.intent_admission set issue_expires_at=clock_timestamp()-interval '1 second' where "+key);
