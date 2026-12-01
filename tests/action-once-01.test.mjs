@@ -85,3 +85,80 @@ test('shared text/media journal, ordered manifest, stable batch and random asset
  f.advance(5001);
  await reloaded.runMedia(p,async(r,ack)=>{assert.notEqual(r.key,first.key);assert(!r.assetIds.some(id=>first.assetIds.includes(id)));await ack()},f.env);
 });
+
+
+// E3a: isolated server shared-intent contract. No browser/runtime export or network/SQL.
+// The existing owner remains responsible for durable idempotency and canonical ACK.
+// Session/ACL and owner ports are injected here; production persistence is NOT proved.
+function sharedIntentFixture({authorize, owner}){
+ const intents=new Map();
+ const deny=()=>{throw Error('denied')};
+ function scope(session, target){const actor=authorize(session,target);if(!actor)deny();return actor}
+ function get(session,id){const rec=intents.get(id);if(!rec||scope(session,rec.target)!==rec.actor||!rec.sessions.has(session))deny();return rec}
+ function issue(session,target,kind,body,images=[]){
+  const actor=scope(session,target);
+  if(!['text','media'].includes(kind)||typeof body!=='string'||(kind==='text'?images.length!==0:images.length<1||images.length>8))throw Error('invalid intent');
+  const manifest=structuredClone(images);
+  const id=webcrypto.randomUUID();
+  const rec={actor,target:structuredClone(target),kind,body,manifest,assetIds:manifest.map(()=>webcrypto.randomUUID()),sessions:new Set([session]),busy:false,ack:null};
+  intents.set(id,rec);return id;
+ }
+ function handoff(session,id,recipientSession){const rec=get(session,id);if(scope(recipientSession,rec.target)!==rec.actor)deny();rec.sessions.add(recipientSession)}
+ async function submit(session,id,body,images=[]){
+  const rec=get(session,id);
+  if(body!==rec.body||!((await import('node:util')).isDeepStrictEqual(images,rec.manifest)))throw Error('intent mismatch');
+  get(session,id);
+  if(rec.ack)return {status:'committed',ack:structuredClone(rec.ack)};
+  if(rec.busy)return {status:'busy'};
+  rec.busy=true;
+  try{
+   const ack=await owner({actor:rec.actor,target:structuredClone(rec.target),kind:rec.kind,client_id:id,body:rec.body,images:rec.manifest.map((image,i)=>({...structuredClone(image),id:rec.assetIds[i]}))});
+   if(!ack||ack.message?.client_id!==id||ack.message?.conversation_id!==rec.target.room||ack.message?.sender_account_id!==rec.actor||ack.message?.body!==rec.body||typeof ack.message?.id!=='string'||!ack.message.id||!Array.isArray(ack.media)||ack.media.length!==rec.assetIds.length||!ack.media.every((m,i)=>m.id===rec.assetIds[i]&&m.message_id===ack.message.id&&m.conversation_id===rec.target.room&&m.content_hash===rec.manifest[i].sha256))throw Error('invalid ACK');
+   rec.ack=structuredClone(ack);get(session,id);return {status:'committed',ack:structuredClone(ack)};
+  }finally{rec.busy=false}
+ }
+ return {issue,handoff,submit};
+}
+
+test('E3a server shared-intent: two independent authenticated sessions, exact owner retry, no content dedup',async()=>{
+ const target={contact:'contact-a',room:'room-a'},sessions=new Map([['A','actor'],['B','actor'],['C','other']]),canonical=new Map(),calls=[];
+ const authorize=(session,t)=>t.contact===target.contact&&t.room===target.room?sessions.get(session):null;
+ let lose=true,entered,unblock;const started=new Promise(r=>entered=r);
+ // Stand-in for existing v0_admin_send_text and media-owner prepare/finish.
+ // The only simulated writer uses the immutable client_id as its canonical key.
+ const owner=async c=>{
+  calls.push(structuredClone(c));
+  if(!canonical.has(c.client_id)){
+   const message={id:webcrypto.randomUUID(),client_id:c.client_id,conversation_id:c.target.room,sender_account_id:c.actor,body:c.body};
+   canonical.set(c.client_id,{message,media:c.images.map(x=>({id:x.id,message_id:message.id,conversation_id:c.target.room,content_hash:x.sha256}))});
+  }
+  if(lose){lose=false;entered();await new Promise(r=>unblock=r);throw Error('lost owner ACK')}
+  return structuredClone(canonical.get(c.client_id));
+ };
+ const f=sharedIntentFixture({authorize,owner});
+ const body='caption fixture',images=[{sha256:'a'.repeat(64),size:10,mime:'image/png',width:2,height:5},{sha256:'b'.repeat(64),size:12,mime:'image/png',width:3,height:4}];
+ const id=f.issue('A',target,'media',body,images);
+ await assert.rejects(f.submit('B',id,body,images),/denied/);
+ assert.throws(()=>f.handoff('A',id,'C'),/denied/);f.handoff('A',id,'B');
+ await assert.rejects(f.submit('B',id,'changed',images),/mismatch/);
+ await assert.rejects(f.submit('B',id,body,[...images].reverse()),/mismatch/);
+ const lost=assert.rejects(f.submit('A',id,body,images),/lost owner ACK/);
+ await started;assert.deepEqual(await f.submit('B',id,body,images),{status:'busy'});
+ unblock();await lost;
+ const b=await f.submit('B',id,body,images),a=await f.submit('A',id,body,images);
+ assert.deepEqual(a,b);assert.equal(canonical.size,1);assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);
+ sessions.delete('B');await assert.rejects(f.submit('B',id,body,images),/denied/);
+ const text=f.issue('A',target,'text','same text'),text2=f.issue('A',target,'text','same text');
+ assert.notEqual(text,text2);await f.submit('A',text,'same text');await f.submit('A',text2,'same text');
+ assert.equal(canonical.size,3);
+});
+
+test('E3a shared-intent rejects foreign room and malformed owner ACK; retry preserves key',async()=>{
+ const target={contact:'a',room:'r'},calls=[];let invalid=true;
+ const f=sharedIntentFixture({authorize:(s,t)=>s==='A'&&t.contact==='a'&&t.room==='r'?'admin':null,owner:async c=>{
+  calls.push(c.client_id);return {message:{id:'canonical',client_id:invalid?'wrong':c.client_id,conversation_id:'r',sender_account_id:'admin',body:c.body},media:[]}
+ }});
+ assert.throws(()=>f.issue('A',{contact:'a',room:'foreign'},'text','x'),/denied/);
+ const id=f.issue('A',target,'text','x');await assert.rejects(f.submit('A',id,'x'),/invalid ACK/);
+ invalid=false;assert.equal((await f.submit('A',id,'x')).status,'committed');assert.deepEqual(calls,[id,id]);
+});
