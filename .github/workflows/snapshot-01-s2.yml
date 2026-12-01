@@ -8,16 +8,19 @@ permissions:
 jobs:
   cache-browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: npm install --no-save --no-package-lock playwright
+      - run: sudo apt-get update
       - run: npx playwright install --with-deps chromium webkit
       - run: node tests/snapshot-01-durable-browser.cjs
       - run: node tests/live-cache-read-tail-browser.cjs
+      - run: node tests/media-large-cache-browser.cjs
+      - run: node tests/media-send-two-context-browser.cjs
   metadata-sql:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -31,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: PGPASSWORD=fixture psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f references/cache-lifecycle-01/media-revisions-fixture.sql
-  public-proof-261:
+  public-proof-305:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -40,8 +43,8 @@ jobs:
           python - <<'PY'
           import urllib.request,json,hashlib,time
           origin='https://1sl2tp.github.io/0v/'
-          expected='v13.261'
-          blob='7d054cb709ee4668f69165b4d5de7a0560f41997'
+          expected='v13.305'
+          blob='e1b15386d0aaca2686ac85b665e12325174ad45a'
           def read(path):
               req=urllib.request.Request(origin+path+'?_proof='+str(time.time_ns()),headers={'Cache-Control':'no-cache','User-Agent':'0v-public-proof'})
               with urllib.request.urlopen(req,timeout=15) as r:
@@ -51,7 +54,7 @@ jobs:
               return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
           manifest=json.loads(read('version.json'))
           index=read('index.html')
-          snapshot=read('release-v13.261.html')
+          snapshot=read('release-v13.305.html')
           bill=read('bill.html')
           print(json.dumps({'expected':expected,'publicVersion':manifest.get('version'),'publicManifestBlob':manifest.get('gitBlobSha'),'indexBlob':git_blob(index),'snapshotBlob':git_blob(snapshot),'billBlob':git_blob(bill)}))
           assert manifest.get('version')==expected and manifest.get('gitBlobSha')==blob and git_blob(index)==blob and git_blob(snapshot)==blob and git_blob(bill)==blob
