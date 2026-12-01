@@ -5,41 +5,13 @@ const origin='http://127.0.0.1:54321',entry=origin+'/ci-0v/';
 const input=readline.createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
 async function read(){const r=await input.next();assert(!r.done,'fixture protocol ended');return JSON.parse(r.value)}
 async function ask(action,engine,proof){console.log(JSON.stringify({action,engine,...(proof?{proof}:{})}));return read()}
-const originalHTML=fs.readFileSync('index.html','utf8');
-function replaceOnce(s,from,to){assert.equal(s.split(from).length,2,'staging insertion boundary');return s.replace(from,to)}
-let html=replaceOnce(originalHTML,"&&!DraftMedia.list(selected).length&&!!draft.value.trim()","&&(!!draft.value.trim()||DraftMedia.list(selected).length>0)");
-html=replaceOnce(html," async function sendText(){"," async function sendText(){\n  if(selected&&DraftMedia.list(selected).length)return sendStagingMedia();");
-const composer=String.raw`
- const mediaPending=new Map();
- async function sendStagingMedia(){
-  const contact=rows.find(r=>r.id===selected),owner=scope,items=contact?DraftMedia.list(contact.id):[],body=Input.commitMessage(draft.value).text;
-  if(!owner||!contact||!items.length||sending||isTextComposing(draft)||DraftMedia.pending(contact.id))return;
-  const id=contact.id,keys=items.map(x=>x.key).join(','),prior=mediaPending.get(id);
-  if(prior&&(prior.body!==body||prior.keys!==keys)){setSendStatus('Khôi phục bản nháp trước để thử lại.');return}
-  if(items.some(x=>x.kind!=='image'||!['image/jpeg','image/png'].includes(x.mime))){setSendStatus('Chỉ hỗ trợ PNG/JPEG.');return}
-  sending=true;updateComposer();setSendStatus('Đang gửi ảnh…');
-  try{
-   let batch=prior;
-   if(!batch){const images=[];for(const item of items){const bytes=await item.blob.arrayBuffer();const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');images.push({id:crypto.randomUUID(),sha256:digest,size:bytes.byteLength,mime:item.mime,width:item.width,height:item.height})}
-    if(scope!==owner||selected!==id)throw Error('stale draft');
-    batch={client_id:'0v:'+crypto.randomUUID(),body,keys,images,paths:null,uploaded:new Set()};mediaPending.set(id,batch)}
-   if(!batch.paths)batch.paths=await window.__ciMedia.prepare({client_id:batch.client_id,body,images:batch.images});
-   if(batch.paths.length!==items.length)throw Error('ticket count');
-   for(let i=0;i<items.length;i++){if(scope!==owner||selected!==id)throw Error('stale draft');if(!batch.uploaded.has(i)){await window.__ciMedia.upload(batch.paths[i],items[i].blob);batch.uploaded.add(i)}}
-   const ack=await window.__ciMedia.finish({client_id:batch.client_id});
-   if(scope!==owner||ack.client_id!==batch.client_id||!ThreadBillAutoPolicy.uuid(ack.message_id)||JSON.stringify(ack.asset_ids)!==JSON.stringify(batch.images.map(x=>x.id)))throw Error('invalid ACK');
-   mediaPending.delete(id);
-   for(const item of items)DraftMedia.remove(id,item.key);
-   if(selected===id&&Input.commitMessage(draft.value).text===body){draft.value='';drafts.delete(id)}
-   if(selected===id)setSendStatus('');
-   await loadDirectory();if(scope===owner&&selected===id){const n=choice,s=await fetchLiveSnapshot(contact,owner,n);if(s&&scope===owner&&choice===n)renderLiveSnapshot(s,contact,owner,n,{preserve:true})}
-  }catch(e){if(scope===owner&&selected===id)setSendStatus('Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.')}
-  finally{if(scope===owner){sending=false;updateComposer();if(liveSyncDirty)wakeLiveSync(owner)}}
- }
-`;
-html=replaceOnce(html," async function signout(){",composer+"\n async function signout(){");
-html=replaceOnce(html," function clear(){packageReadyOwner=null;"," function clear(){mediaPending.clear();packageReadyOwner=null;");
-
+// Run exact candidate composer (no injected send implementation). Remap only origin and host to isolated stack.
+assert(process.env.MEDIA_RUNTIME_HTML,'pinned candidate path required');
+const originalHTML=fs.readFileSync(process.env.MEDIA_RUNTIME_HTML,'utf8');
+function replaceOnce(s,from,to){assert.equal(s.split(from).length,2,'staging remap boundary');return s.replace(from,to)}
+let html=replaceOnce(originalHTML,"location.origin==='https://1sl2tp.github.io'","location.origin==='http://127.0.0.1:54321'");
+html=replaceOnce(html,"const endpoint='https://vtqhbhrkdxirqeqkgylo.supabase.co'","const endpoint='http://127.0.0.1:54321'");
+assert(html.includes('async function sendOwnerMedia(){')&&!html.includes('sendStagingMedia'));
 // An empty room has no last-message timestamp. 1970 is rejected by the unchanged TimeAPI (1976–2099).
 assert(html.includes("s<'1976-01-01'||s>'2099-12-31'"));
 const room='30000000-0000-4000-8000-000000000001';
@@ -82,7 +54,7 @@ function adapter(conf){
  const revision=d=>({etag:d?.metadata?.eTag||d?.metadata?.etag||d?.eTag||d?.etag||'',version:d?.version||''});
  let client;
  window.supabase={createClient:()=>client||=( {
-  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user()}}),'session'),mfa:{
+  auth:{onAuthStateChange(){},getSession:()=>wrap(async()=>({session:{user:await user(),access_token:token}}),'session'),mfa:{
    getAuthenticatorAssuranceLevel:()=>wrap(async()=>{await user();const b=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const c=JSON.parse(atob(b.padEnd(Math.ceil(b.length/4)*4,'=')));return {currentLevel:c.aal,nextLevel:c.aal}},'aal'),
    listFactors:()=>wrap(async()=>({totp:(await user()).factors.filter(x=>x.factor_type==='totp')}),'factors')
   }},
@@ -134,12 +106,13 @@ function adapter(conf){
      const u=new URL(r.request().url());
      if(u.origin===origin&&u.pathname==='/ci-0v/')return r.fulfill({contentType:'text/html; charset=utf-8',headers:{'cache-control':'no-store'},body:html});
      if(u.href==='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js')return r.fulfill({contentType:'application/javascript',headers:{'cache-control':'no-store'},body:sdk});
-     if(u.origin===origin&&/^\/ci-bridge\/(prepare|finish)$/.test(u.pathname)){
+     if(u.origin===origin&&/^\/functions\/v1\/v21-media-owner-e6\/(prepare|finish)$/.test(u.pathname)){
       const action=u.pathname.split('/').at(-1),credential=(await r.request().allHeaders()).authorization?.replace(/^Bearer /,'');
       const x=await ask(action,name,{credential,payload:r.request().postDataJSON()});
       if(action==='finish'&&count===8&&x.ok&&!lost){lost=true;return r.fulfill({status:503,body:'lost ACK'})}
       return r.fulfill({status:x.ok?200:403,contentType:'application/json',body:JSON.stringify(x)});
      }
+     if(u.origin===origin&&u.pathname.startsWith('/storage/v1/object/v21-media/'))return r.continue({url:u.href.replace('/object/v21-media/','/object/ci-media/'),headers:{...await r.request().allHeaders(),apikey:key}});
      if(u.origin===origin&&/^\/(auth|rest|storage)\/v1\//.test(u.pathname))return r.continue();
      if(['blob:','data:'].includes(u.protocol))return r.continue();
      return r.abort();

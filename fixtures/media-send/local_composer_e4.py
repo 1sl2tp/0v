@@ -146,7 +146,7 @@ def run(host):
                         assert counts()==(initial[0]+1,initial[1]+case[1],initial[2]+1)
                         if ack is not None:assert ack==result
                         ack=result
-                        send(dict(ok=True,ack=result))
+                        send(dict(ok=True,ack=owner.ack(t.batch,result["message_id"])))
                 except (AssertionError,ValueError,PermissionError,KeyError,subprocess.CalledProcessError) as exc:
                     print("E4 BRIDGE REJECT "+type(exc).__name__,flush=True)
                     send(dict(ok=False))
@@ -174,7 +174,7 @@ def run(host):
                 else:raise AssertionError("revoked replay accepted")
                 assert counts()==(initial[0]+1,initial[1]+case[1],initial[2]+1)
                 complete.add(case);case=None
-                print("LOCAL E4 COMPOSER PASS "+engine+" "+json.dumps(data),flush=True)
+                print("LOCAL E4 EXACT RUNTIME COMPOSER PASS "+engine+" "+json.dumps(data),flush=True)
                 send(dict(ok=True))
             else:raise AssertionError("protocol")
         assert complete=={(e,n) for e in ("chromium","webkit") for n in range(1,9)} and proc.wait(timeout=15)==0
