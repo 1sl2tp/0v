@@ -18,3 +18,4 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit
       - run: node staging/action-outbox-01/outbox-browser.cjs
       - run: node staging/action-outbox-01/action-controller-e2-browser.cjs
+      - run: node staging/action-outbox-01/composer-e2-browser.cjs
