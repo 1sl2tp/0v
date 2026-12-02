@@ -1300,6 +1300,7 @@ const ActionController=(()=>{
   const check=(a,h,valid)=>{if(!valid()||!same(a,h))throw fail('outbox_scope');return a};
   const pending=r=>['queued','retry','review'].includes(r.state);
   const redact=(r,e,p)=>{p.delete(r.key);e.put({...r,state:'tombstone',bytes:0,nextAt:0,reason:'scope_changed'})};
+  const retire=(a,rs,e)=>{if(!a)return;if(rs.filter(r=>r.state==='retired').length>=MAX_TOMBSTONES)throw fail('outbox_retired_full');e.put({key:'retired:'+a.session,account:a.account,session:a.session,generation:a.generation,state:'retired'})};
   async function activate({account,session,valid}){
    if(!uuid(account)||!uuid(session)||typeof valid!=='function'||!valid())throw fail('outbox_scope');
    // Nonextractable key remains within this origin's IDB. It protects stored
@@ -1310,7 +1311,8 @@ const ActionController=(()=>{
     if(a?.account===account&&a?.session===session)return Object.freeze({account,session,generation:a.generation});
     // Never resurrect a revoked session on a stale tab. A different verified
     // session can activate only through the actual auth adapter.
-    if(rs.some(r=>r.state==='tombstone'&&r.account===account&&r.session===session))throw fail('outbox_revoked_session');
+    if(rs.some(r=>['retired','tombstone'].includes(r.state)&&r.session===session))throw fail('outbox_revoked_session');
+    retire(a,rs,e);
     for(const r of rs)if(pending(r))redact(r,e,p);else if(r.state==='acked')e.delete(r.key);
     const generation=crypto.randomUUID();c.put({id:'active',account,session,generation,key,salt:crypto.randomUUID()});
     return Object.freeze({account,session,generation});
@@ -1319,7 +1321,10 @@ const ActionController=(()=>{
   async function revoke(h,valid=()=>true){return tx('readwrite',(a,rs,c,e,p)=>{
    if(!valid()||!same(a,h))return false;
    for(const r of rs)if(pending(r))redact(r,e,p);else if(r.state==='acked')e.delete(r.key);
-   c.delete('active');return true;
+   retire(a,rs,e);c.delete('active');return true;
+  })}
+  async function revokeRoom(h,contact,room,valid){return tx('readwrite',(a,rs,c,e,p)=>{
+   check(a,h,valid);let count=0;for(const r of rs)if(same(r,h)&&pending(r)&&r.contact===contact&&r.room===room){redact(r,e,p);count++}return count;
   })}
   const aad=(h,key,part)=>encoder.encode(JSON.stringify(['outbox-v1',h.account,h.session,h.generation,key,part]));
   async function seal(a,key,part,bytes){const iv=crypto.getRandomValues(new Uint8Array(12));return {iv,data:await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad(a,key,part)},a.key,bytes)}}
@@ -1345,11 +1350,12 @@ const ActionController=(()=>{
     if(sameIntent)return {status:'duplicate',key:sameIntent.key,assetIds:sameIntent.assetIds};
     const active=rs.filter(pending);if(active.length>=MAX||active.reduce((n,r)=>n+r.bytes,0)+bytes>MAX_BYTES||rs.filter(r=>r.state==='tombstone').length>=MAX_TOMBSTONES)return {status:'full'};
     for(const r of rs)if(r.state==='acked'&&now-r.ackAt>=recentMs)e.delete(r.key);
-    const row={key,account:h.account,session:h.session,generation:h.generation,contact,room,kind:items.length?'media':'text',assetIds:manifest.map(x=>x.id),fingerprint,bytes,at:now,nextAt:now,attempts:0,state:'queued'};
+    const order=1+Math.max(0,...rs.filter(r=>same(r,h)).map(r=>r.order||0));
+    const row={key,account:h.account,session:h.session,generation:h.generation,contact,room,kind:items.length?'media':'text',assetIds:manifest.map(x=>x.id),fingerprint,bytes,at:now,order,nextAt:now,attempts:0,state:'queued'};
     e.add(row);p.add({key,header,parts});return {status:'accepted',key,assetIds:row.assetIds,at:now};
    });
   }
-  async function list(h,valid){return tx('readonly',(a,rs)=>{check(a,h,valid);return rs.filter(r=>same(r,h)&&pending(r)).sort((x,y)=>x.at-y.at||x.key.localeCompare(y.key)).map(({fingerprint,...r})=>r)})}
+  async function list(h,valid){return tx('readonly',(a,rs)=>{check(a,h,valid);return rs.filter(r=>same(r,h)&&pending(r)).sort((x,y)=>x.order-y.order||x.key.localeCompare(y.key)).map(({fingerprint,...r})=>r)})}
   async function read(h,key,valid){
    const result=await tx('readonly',(a,rs,c,e,p,set,stop)=>{
     check(a,h,valid);const row=rs.find(r=>r.key===key&&same(r,h)&&pending(r));if(!row)throw fail('outbox_missing');
@@ -1380,14 +1386,14 @@ const ActionController=(()=>{
      // Adapter must preserve exact existing canonical ACK checks. This local
      // contract also binds ACK to the immutable command and ordered asset IDs.
      if(!ack||ack.key!==entry.key||ack.account!==h.account||ack.room!==entry.room||!uuid(ack.messageId)||JSON.stringify(ack.assetIds)!==JSON.stringify(entry.assetIds))throw fail('outbox_ack');
-     await change(h,entry.key,valid,r=>({...r,state:'acked',ackAt:clock(),messageId:ack.messageId,bytes:0,nextAt:0}));return {status:'acked',key:entry.key,messageId:ack.messageId};
+     await guard();await change(h,entry.key,valid,r=>({...r,state:'acked',ackAt:clock(),messageId:ack.messageId,bytes:0,nextAt:0}));return {status:'acked',key:entry.key,messageId:ack.messageId};
     }catch(error){
      if(!valid())return {status:'stale'};
      try{const r=await change(h,entry.key,valid,r=>{const retry=transient(error)&&r.attempts<MAX_ATTEMPTS;return {...r,state:retry?'retry':'review',nextAt:retry?clock()+Math.min(60000,1000*2**Math.max(0,r.attempts-1)):0,reason:retry?'transient':'review'}});return {status:r.state,key:r.key,nextAt:r.nextAt}}catch{return {status:'stale'}}
     }
    });
   }
-  return Object.freeze({activate,revoke,enqueue,list,read,drain});
+  return Object.freeze({activate,revoke,revokeRoom,enqueue,list,read,drain});
  }
  return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,createOutbox});
 })();
