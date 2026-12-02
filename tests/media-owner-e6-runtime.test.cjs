@@ -60,12 +60,14 @@ function fixture(n=1,fail=''){
  let scope={approved:true,accountId:account},rows=[{id:peer,conversationId:room,name:'Khách mẫu'}],selected=peer,active=peer,navigationEpoch=1,navigationPending=false,sending=false,choice=1,liveSyncDirty=false,liveCanSend;
  let draftOwner={session:scope,contact:peer};
  const View={text:()=>({style:{}})},Popup={open:review=>{state.review=review},close:d=>d.callback()};
+ const Button={create:({text,onClick})=>({text,disabled:false,click:onClick})},document={createTextNode:text=>text},sendStatus={append:(space,button)=>{state.recovery=button}};
+ const rpc=async(name,args)=>{state.reads=(state.reads||0)+1;assert.equal(args.p_conversation_id,room);if(name==='v0_admin_read'){assert.equal(args.p_kind,'thread');return {account_id:account,messages:state.ack?[state.ack.message]:[]}}if(name==='v0_admin_media')return {account_id:account,assets:state.ack?.media||[]};assert.fail('unexpected RPC '+name)};
  state.confirm=()=>{const review=state.review;state.review=null;review.actions[0].onClick({addEventListener:(event,cb)=>state.closeCallback=cb,callback:()=>state.closeCallback()})};
  state.cancel=()=>{state.review=null};
  state.switchEpoch=()=>{navigationEpoch++};
  state.wrongOwner=()=>{draftOwner={session:scope,contact:'foreign'}};
  state.rememberForeign=body=>DraftIsolation.remember('foreign-room',body);
- const isTextComposing=()=>false,updateComposer=()=>{},setSendStatus=x=>{state.status=x},loadDirectory=async()=>{state.refresh++},fetchLiveSnapshot=async()=>({}),renderLiveSnapshot=()=>{},wakeLiveSync=()=>{state.wakes++};
+ const isTextComposing=()=>false,updateComposer=()=>{},setSendStatus=x=>{state.status=x;state.recovery=null},loadDirectory=async()=>{state.refresh++},fetchLiveSnapshot=async()=>({}),renderLiveSnapshot=()=>{},wakeLiveSync=()=>{state.wakes++};
  state.revoke=()=>{scope=null;rows=[];mediaPending.clear()};
  `+actionPolicy+policy+gate+impl+';return {send:sendOwnerMedia,can:liveCanSend,pending:mediaPending,status:mediaDraftStatus};');
  const reopen=()=>factory(state,mocks,account,room,peer,journal);const api=reopen();return {state,journal,reopen,...api};
@@ -90,7 +92,7 @@ for(const fail of ['upload','finish','ack'])test('reload runtime with exact medi
  // New controller/RAM state; the journal and synthetic server survive independently.
  f.state.items=f.state.items.map((x,i)=>({...x,key:100+i}));
  const next=f.reopen();assert.equal(next.pending.size,0);
- const body=f.state.draft.value;f.state.draft.value='changed caption';await next.send();assert.equal(f.state.requests.length,count);assert.match(f.state.status,/Lệnh gửi trước chưa xác nhận/);
+ const body=f.state.draft.value;f.state.draft.value='changed caption';await next.send();assert.equal(f.state.requests.length,count);assert.match(f.state.status,/Ảnh trước chưa xác nhận/);assert.equal(f.state.recovery?.text,'Kiểm tra lệnh trước');
  f.state.draft.value=body;f.state.items.reverse();await next.send();assert.equal(f.state.requests.length,count);
  f.state.items.reverse();await next.send();
  assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(next.pending.size,0);assert.equal(f.state.items.length,0);
@@ -102,4 +104,18 @@ test('two runtime instances cannot prepare the same in-flight batch twice',async
  const other=f.reopen();await other.send();assert.equal(f.state.requests.length,before);assert.match(f.state.status,/đang được xử lý ở phiên khác/);
  f.state.releasePrepare();await flight;assert.equal(f.state.commits,1);const ticket=structuredClone(f.state.ticket);
  await other.send();assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0);
+});
+
+test('MEDIA-RECOVERY-01: remove failed media draft and preserve new caption; read-only positive ACK frees lock',async()=>{
+ const f=fixture(2,'finish');await f.send();assert.equal(f.pending.size,1);assert.equal(f.state.commits,1);
+ f.state.items=[];f.state.draft.value='tin mới giữ nguyên';const before=f.state.requests.length;
+ await f.send();assert.equal(f.state.requests.length,before);assert.equal(f.state.recovery?.text,'Kiểm tra lệnh trước');
+ f.state.recovery.click();await settle(()=>f.state.status.includes('Đã đối chiếu lệnh trước'));
+ assert.equal(f.state.requests.length,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.draft.value,'tin mới giữ nguyên');assert.equal(f.state.reads,2);
+});
+test('MEDIA-RECOVERY-01: absent canonical proof cannot cancel uncertain upload into a fresh command',async()=>{
+ const f=fixture(1,'upload');await f.send();assert.equal(f.state.commits,0);
+ f.state.items=[];f.state.draft.value='tin mới';const before=f.state.requests.length;
+ await f.send();assert(f.state.recovery);f.state.recovery.click();await settle(()=>f.state.status.includes('Chưa có bằng chứng'));
+ assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert.equal(f.state.reads,2);
 });
