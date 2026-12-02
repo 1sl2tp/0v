@@ -1,7 +1,7 @@
 const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs');
 const core=fs.readFileSync('staging/action-outbox-01/outbox.mjs','utf8').replace('export async function createOutbox','async function createOutbox');
 const session=fs.readFileSync('staging/action-outbox-01/session-e2.mjs','utf8').replace('export function createOutboxSession','function createOutboxSession');
-const bridge=require('./action-controller-e2.cjs');const h=fs.readFileSync('index.html','utf8'),legacySource=h.slice(h.indexOf('const ActionController=(()=>{'),h.indexOf('\nconst MediaController={',h.indexOf('const ActionController=(()=>{')))).replace('const ActionController=','const LegacyActionController=')+'\nwindow.LegacyActionController=LegacyActionController;';
+const bridge=require('./action-controller-e2.cjs');const h=fs.readFileSync('index.html','utf8'),legacySource=h.slice(h.indexOf('const ActionController=(()=>{'),h.indexOf('\nconst MediaController={',h.indexOf('const ActionController=(()=>{'))).replace('const ActionController=','const LegacyActionController=')+'\nwindow.LegacyActionController=LegacyActionController;';
 const source=core+'\n'+session+'\n'+bridge+'\n'+legacySource+'\nwindow.createOutbox=createOutbox;window.createOutboxSession=createOutboxSession;';
 (async()=>{for(const engine of [chromium,webkit]){const browser=await engine.launch();try{const ctx=await browser.newContext();await ctx.route('http://localhost:18766/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><textarea id="draft"></textarea><div id="pending"></div>'}));const p=await ctx.newPage();await p.goto('http://localhost:18766/');await p.addScriptTag({content:source});
  const f=await p.evaluate(async()=>{let online=false,network=0;const scope={account:crypto.randomUUID(),fence:'E2-fixture'},a={contact:crypto.randomUUID(),room:crypto.randomUUID()},b={contact:crypto.randomUUID(),room:crypto.randomUUID()},legacy={contact:crypto.randomUUID(),room:crypto.randomUUID()};const draft=document.querySelector('#draft'),pending=document.querySelector('#pending');let cleared=0;
@@ -37,4 +37,16 @@ const source=core+'\n'+session+'\n'+bridge+'\n'+legacySource+'\nwindow.createOut
  });
  assert.deepEqual(race,{aborted:true,denied:'legacy-unknown',recovered:true,first:'retry',second:'acknowledged',calls:1,verifyCalls:2,left:0});
  console.log('ACTION-OUTBOX E3e '+engine.name()+' PASS: reservation crash exact ID, different session blocked, persisted canonical receipt retries read only, one writer call');
+
+ // First text for a contact without a conversation. Existing writer creates room;
+ // a canonical receipt survives F5 and retries read-only without a second write.
+ const firstRoom=await p.evaluate(async()=>{
+  const scope={account:crypto.randomUUID(),fence:'first-room'},contact=crypto.randomUUID(),room=crypto.randomUUID(),id=crypto.randomUUID();let calls=0,verified=0,t=0;
+  const options={scope,isAuthorized:()=>true,send:async r=>{if(r.room!==null||r.assets.length)throw Error('unexpected first room');calls++;return {kind:'text',id,room}},verifyAck:(r,a)=>{if(a.room!==room||a.id!==id)throw Error('receipt room missing');return ++verified===2},classify:()=> 'transient',online:()=>true,now:()=>t,onAck:(r,a,v)=>ActionController.acknowledgeOutbox(r,v)};
+  let box=await createOutbox(options);const intent={account:scope.account,contact,room:null,body:'first message fixture',assets:[],valid:()=>true};
+  const admitted=await ActionController.admitOutbox({...intent,outbox:box}),first=await box.wake();box.close();
+  box=await createOutbox(options);const rows=await box.list();t=1000;const second=await box.wake(),left=(await box.list()).length;box.close();
+  return {admitted:admitted.status,receiptRoom:rows[0]?.receipt?.room===room,sameKey:rows[0]?.key===admitted.key,first,second,left,calls,verified};
+ });assert.deepEqual(firstRoom,{admitted:'accepted',receiptRoom:true,sameKey:true,first:'retry',second:'acknowledged',left:0,calls:1,verified:2});
+ console.log('ACTION-OUTBOX E3f '+engine.name()+' PASS: first text without room, persisted server room, reopen, canonical read-only retry');
  }finally{await browser.close()}}})().catch(e=>{console.error(e);process.exitCode=1});

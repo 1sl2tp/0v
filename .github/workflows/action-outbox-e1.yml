@@ -14,6 +14,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Check syntax before browser installation
+        run: for f in staging/action-outbox-01/*.{cjs,mjs,js}; do node --check "$f"; done
       - run: npm install --no-save --no-package-lock playwright@1.56.1
       - run: npx playwright install --with-deps chromium webkit
       - run: node staging/action-outbox-01/outbox-browser.cjs

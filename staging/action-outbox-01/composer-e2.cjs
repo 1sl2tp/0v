@@ -27,6 +27,7 @@ function build(){
  html=once(html,'Message.create({text:msg.text||fallback,time:shownTime,mine:msg.mine,day:date,attachments:parts,known});node.dataset.liveSignature=signature;','Message.create({text:msg.text||(localMedia.length?"":fallback),time:shownTime,mine:msg.mine,day:date,attachments:localMedia.length?localMedia:parts,known});if(localMedia.length){for(const g of MediaController.groupParts(localMedia)){const frame=MediaController.frameGallery(g.images,(ratio,i)=>MediaController.tile(g.images[i],ratio),true);frame.grid.dataset.outboxPreview="true";node.insertBefore(frame.grid,node.lastElementChild)}}node.dataset.liveSignature=signature;');
  html=once(html,'node.dataset.liveContent=Message.describe(msg,parts,known).kind;','node.dataset.liveContent=Message.describe(msg,localMedia.length?localMedia:parts,known).kind;');
  html=once(html,'if(msg.id.startsWith(\'pending:\'))node.dataset.livePending=\'true\';','if(msg.id.startsWith(\'pending:\')){node.dataset.livePending=\'true\';if(stageRecords.has(msg.id)){node.dataset.outboxState=stageRecords.get(msg.id).state;node.lastElementChild.textContent=stageRecords.get(msg.id).state==="held"?"Chưa xác nhận":"Đang gửi"}}');
+ html=once(html,'if(pending.get(row.id)?.message)renderLiveSnapshot','if(pending.get(row.id)?.message||stageMessages(row,{msgs:[],assets:[]}).length)renderLiveSnapshot');
  // Only this generated HTML is served by the intercepting test. No production URL opt-in.
  return html;
 }
