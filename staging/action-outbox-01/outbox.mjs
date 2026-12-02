@@ -10,7 +10,7 @@ async function prepare(s,c){
  if(!scopeOK(s)||!c||!uuid.test(c.contact)||!uuid.test(c.room)||!/^0v:[0-9a-f-]{36}$/.test(c.key)||!uuid.test(c.key.slice(3))||typeof c.body!=='string'||c.body.length>65536||!Array.isArray(c.assets)||c.assets.length>8||(!c.body.trim()&&!c.assets.length))throw Error('outbox_input');
  const assets=[];let bytes=new TextEncoder().encode(c.body).length;
  for(const a of c.assets){if(!uuid.test(a.id)||!(a.blob instanceof Blob)||!['image/png','image/jpeg'].includes(a.blob.type)||a.blob.size<=0||a.blob.size>15*1024*1024||!Number.isInteger(a.width)||!Number.isInteger(a.height)||a.width<1||a.height<1||a.width>4096||a.height>4096||a.width*a.height>4000000)throw Error('outbox_asset');
-  const digest=await hash(await a.blob.arrayBuffer());if(a.sha256!==digest)throw Error('outbox_asset_hash');bytes+=a.blob.size;assets.push({id:a.id,blob:a.blob,sha256:digest,width:a.width,height:a.height,mime:a.blob.type,size:a.blob.size});
+  const buffer=await a.blob.arrayBuffer(),digest=await hash(buffer);if(a.sha256!==digest)throw Error('outbox_asset_hash');bytes+=a.blob.size;assets.push({id:a.id,buffer,sha256:digest,width:a.width,height:a.height,mime:a.blob.type,size:a.blob.size});
  }
  if(bytes>MAX_BYTES||new Set(assets.map(a=>a.id)).size!==assets.length)throw Error('outbox_bound');
  const fingerprint=await hash(new TextEncoder().encode(JSON.stringify([c.contact,c.room,c.body,assets.map(a=>[a.id,a.sha256,a.width,a.height,a.mime,a.size])])));
@@ -24,7 +24,7 @@ export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,o
  const requireValid=()=>{if(!valid())throw Error('outbox_scope')};
  const mine=r=>r.account===identity.account&&r.fence===identity.fence;
  const serial=fn=>navigator.locks.request(LOCK,{mode:'exclusive'},fn);
- const list=()=>{requireValid();return tx(db,false,rows=>{requireValid();return rows.filter(r=>mine(r)&&r.state!=='acknowledged').sort((a,b)=>a.at-b.at)})};
+ const list=async()=>{requireValid();const rows=await tx(db,false,rows=>{requireValid();return rows.filter(r=>mine(r)&&r.state!=='acknowledged').sort((a,b)=>a.at-b.at)});const out=[];for(const r of rows){requireValid();const assets=[];for(const a of r.assets){if(!(a.buffer instanceof ArrayBuffer)||a.buffer.byteLength!==a.size||await hash(a.buffer)!==a.sha256)throw Error('outbox_corrupt');requireValid();const {buffer,...meta}=a;assets.push({...meta,blob:new Blob([buffer],{type:a.mime})});}out.push({...r,assets})}requireValid();return out};
  async function enqueue(command){
   requireValid();const record=await prepare(identity,command);requireValid();
   return serial(()=>tx(db,true,(rows,store)=>{requireValid();const old=rows.find(r=>r.id===record.id);
