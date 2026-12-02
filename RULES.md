@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.310)
+## 00. Chỉ mục rule đang có hiệu lực (v13.311)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2399,3 +2399,7 @@ MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static shared
 - Candidate evidence pending exact CI, 672 ordered planner cases and 18 layouts per width/engine, loading/error/decode geometry ≤1px. Existing regression C1 F5/realtime/anchor and KB4 remain required. No production changes until gates pass; no SQL, ledger or new writer.
 
 - First #354 geometry job 143331620022: Chromium/WebKit 320/375/390/430, 144/144 rendered layouts, 5376 planner combinations, max drift/overlap/overflow/gap error 0. #353 parallel candidate job 143328799570 proved intercepted F5 0/0, four durable hits and one revision batch in each engine; consolidated actual fixture into #354, must rerun exact-head. Static title and phase instrumentation anchor corrected; thresholds unchanged. #353 retained as draft reference, never release both v13.310 candidates.
+
+
+### v13.311 draft — GLASS popup candidate
+- E3i 6eca6d52: Composer 12/12 and isolated real Auth AAL2 PASS. API143489895331 failed WebKit320 popup slow 7/24 (limit 6); isolated GLASS143489894981 passed 320/375/390/430 with popup slow 2/3/4/3, anchor drift 0px. Exact candidate adopted in 955b8f8c, unchanged performance thresholds. MEDIA-CACHE-FRAME, Bank, MEDIA-SEND, SCROLL, CACHE-LIFECYCLE, Outbox fixture and Auth workflows passed on that commit. API143504122767 static audit reported only version=false because this rule index still said v13.310. Align rule index to candidate manifest; not a release or runtime Outbox acceptance. Keep PR #355 draft until final regression and Outbox runtime integration.
