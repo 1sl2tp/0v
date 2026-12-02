@@ -422,8 +422,8 @@ function mediaParentProof(){
    const initialTop=await topProof();assert(initialTop.valid&&initialTop.overflow<=1,JSON.stringify(initialTop));
    assert(Math.abs(initialTop.boxes[1].w-initialTop.boxes[2].w)<=1,'equal directory filter width '+JSON.stringify(initialTop));
    const labelFit=await pg.evaluate(()=>[...document.querySelectorAll('.directory-primary-filters>button')].every(n=>n.scrollWidth<=n.clientWidth+1&&n.scrollHeight<=n.clientHeight+1));assert(labelFit,'directory filter label overflow');
-   const bottomProof=await pg.evaluate(()=>{const a=document.querySelector('#app'),d=a.querySelector('.directory'),l=d.querySelector('.contacts'),v=visualViewport,r=a.getBoundingClientRect(),p=d.getBoundingClientRect(),q=l.getBoundingClientRect();return {shellGap:v.offsetTop+v.height-r.bottom,panelGap:r.bottom-p.bottom,listGap:p.bottom-q.bottom,pad:parseFloat(getComputedStyle(l).paddingBottom)||0,safe:parseFloat(getComputedStyle(a).getPropertyValue('--safe-visible-bottom'))||0}});
-   assert(['shellGap','panelGap','listGap'].every(k=>Math.abs(bottomProof[k])<=1)&&Math.abs(bottomProof.pad-bottomProof.safe)<=1,JSON.stringify(bottomProof));
+   const bottomProof=await pg.evaluate(()=>{const a=document.querySelector('#app'),d=a.querySelector('.directory'),l=d.querySelector('.contacts'),f=d.querySelector('.dir-bottom'),nav=f.querySelector('[data-mobile-nav]'),v=visualViewport,r=a.getBoundingClientRect(),p=d.getBoundingClientRect(),q=l.getBoundingClientRect(),z=f.getBoundingClientRect(),nr=nav.getBoundingClientRect(),buttons=[...nav.querySelectorAll('button')].map(b=>{const k=b.getBoundingClientRect(),hit=document.elementFromPoint(k.x+k.width/2,k.y+k.height/2);return {w:k.width,h:k.height,left:k.left,right:k.right,top:k.top,bottom:k.bottom,fit:b.scrollWidth<=b.clientWidth+1&&b.scrollHeight<=b.clientHeight+1,hit:!!hit&&b.contains(hit)}});return {shellGap:v.offsetTop+v.height-r.bottom,panelGap:r.bottom-p.bottom,listGap:z.top-q.bottom,footerGap:p.bottom-z.bottom,pad:parseFloat(getComputedStyle(l).paddingBottom)||0,safe:parseFloat(getComputedStyle(a).getPropertyValue('--safe-visible-bottom'))||0,footerPad:parseFloat(getComputedStyle(f).paddingBottom)||0,navW:nr.width,navH:nr.height,buttons,valid:buttons.length===3&&buttons.every((b,i)=>b.w>=43.9&&b.h>=43.9&&b.left>=nr.left-1&&b.right<=nr.right+1&&b.top>=nr.top-1&&b.bottom<=nr.bottom+1&&b.fit&&b.hit&&(!i||buttons[i-1].right<=b.left+1))}});
+   assert(['shellGap','panelGap','listGap','footerGap'].every(k=>Math.abs(bottomProof[k])<=1)&&Math.abs(bottomProof.pad)<=1&&bottomProof.footerPad>=bottomProof.safe-1&&bottomProof.valid&&bottomProof.navW>0&&bottomProof.navH>0,JSON.stringify(bottomProof));
    const selectionProof=await pg.evaluate(()=>{const e=document.querySelector('.directory-primary-filters>button.active');document.activeElement?.blur();const s=getComputedStyle(e),before={width:s.outlineWidth,color:s.outlineColor,offset:s.outlineOffset,focus:e.matches(':focus-visible'),foreground:s.color,face:s.backgroundImage};return before});
    assert(!selectionProof.focus&&selectionProof.width==='1px'&&selectionProof.offset==='-1px'&&selectionProof.foreground==='rgb(255, 255, 255)'&&selectionProof.face.includes('rgb(13, 13, 13)'),JSON.stringify(selectionProof));
    console.log('GEO-PWA-FULLSCREEN-01 synthetic '+width,JSON.stringify({bottomProof,selectionProof}));
@@ -450,6 +450,16 @@ function mediaParentProof(){
    for(const label of ['Chưa đọc','Tất cả']){await pg.locator('[data-filter="'+label+'"]').click();assert.equal(await group.getAttribute('aria-pressed'),'false');assert.equal(await pg.locator('[data-filter="'+label+'"]').getAttribute('aria-pressed'),'true');const afterTop=await topProof();assert(afterTop.valid&&afterTop.overflow<=1&&near(initialTop.top,afterTop.top),JSON.stringify(afterTop))}
    await pg.locator('#contacts [data-id=c]').waitFor({state:'visible'});
    console.log('MOBILE-DIRECTORY-TOP-02 '+(webkitTail?'WebKit':'Chromium')+' PASS',JSON.stringify({width,groups:7,primary:2,top:initialTop}));
+   const quick=pg.getByRole('navigation',{name:'Điều hướng nhanh'});
+   await quick.getByRole('button',{name:'Tiện ích',exact:true}).click();
+   const quickDialog=pg.getByRole('dialog',{name:'Tiện ích',exact:true});await quickDialog.waitFor({state:'visible'});
+   assert.equal(await quick.getByRole('button',{name:'Tiện ích',exact:true}).getAttribute('aria-expanded'),'true');
+   await pg.keyboard.press('Escape');await quickDialog.waitFor({state:'hidden'});
+   await pg.waitForFunction(()=>document.querySelector('[data-mobile-nav] button[aria-haspopup=dialog]').getAttribute('aria-expanded')==='false');
+   await pg.locator('#searchToggle').click();assert.equal(await quick.isVisible(),false);
+   await pg.locator('#searchToggle').click();assert(await quick.isVisible());
+   assert.equal(await quick.getByRole('button',{name:'Danh bạ',exact:true}).getAttribute('aria-current'),'page');
+   console.log('UI-UNIFY-ROOT-01 nav '+width+' PASS',JSON.stringify(bottomProof));
    directoryBaseline.push(result);
  }
  for(const width of [1024,1440]){await pg.setViewportSize({width,height:844});assert.equal(await pg.locator('#directoryGroupButton').isVisible(),false);for(const label of ['Tất cả','Chưa đọc','KH','CM','Bạn bè','Khác','NCC','NV','Nhóm']){const b=pg.locator('[data-filter="'+label+'"]');assert(await b.isVisible());await b.click();assert.equal(await b.getAttribute('aria-pressed'),'true')}await pg.locator('[data-filter="Tất cả"]').click();console.log('MOBILE-DIRECTORY-TOP-02 desktop PASS '+width)}
