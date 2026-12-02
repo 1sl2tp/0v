@@ -743,7 +743,8 @@ button[data-button-text-weight=medium]{font-weight:var(--weight-medium)}
 [data-live-fixed-image="true"] [data-media-parent][data-single="true"] [data-ui-slot~="media-tile"]{width:100%;height:auto;max-height:none;aspect-ratio:var(--ratio)}
 [data-live-fixed-image="true"] [data-media-parent] [data-ui-slot~="media-tile"]>img{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;border:0;margin:0;pointer-events:none}
 [data-live-fixed-image="true"] [data-media-parent][data-single="true"] [data-ui-slot~="media-tile"]>img{width:100%;height:100%;max-height:none;object-fit:contain}
-[data-live-fixed-image="true"] [data-fixed-image-status]{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:4px;padding:6px;text-align:center;font-size:var(--type-caption);line-height:var(--line-caption);white-space:normal;overflow-wrap:anywhere;pointer-events:none}
+/* MEDIA-RECOVERY-01: one status role at Media parent; all unresolved phases stay legible on every viewport. */
+[data-live-fixed-image="true"] [data-fixed-image-status]{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:var(--gap-xs);padding:6px;text-align:center;font-size:var(--type-caption);line-height:var(--line-caption);white-space:normal;overflow-wrap:anywhere;pointer-events:none}
 [data-live-fixed-image="true"] [data-fixed-image-status][hidden]{display:none}
 [data-live-fixed-image="true"] [data-image-state="loading"][data-image-phase="network"] [data-fixed-image-status]::before{content:"";width:18px;height:18px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:fixed-image-spin .9s linear infinite}
 @keyframes fixed-image-spin{to{transform:rotate(360deg)}}
@@ -782,7 +783,7 @@ button[data-button-text-weight=medium]{font-weight:var(--weight-medium)}
 [data-live-fixed-image=true][data-media-stable-frame=true][data-live-single-profile=portrait]{width:min(216px,100%)}
 [data-live-fixed-image=true][data-media-stable-frame=true][data-live-single-profile=balanced]{width:min(240px,100%)}
 [data-live-fixed-image=true][data-media-stable-frame=true][data-live-single-profile=landscape]{width:min(288px,100%)}
-[data-media-parent=true][data-media-adaptive=true][data-media-stable-grid=true]{gap:4px;max-width:100%;width:100%}
+[data-media-parent=true][data-media-adaptive=true][data-media-stable-grid=true]{gap:var(--gap-xs);max-width:100%;width:100%}
 [data-media-parent=true][data-media-adaptive=true][data-media-stable-grid=true]>.media-tile{box-sizing:border-box;min-width:0;min-height:0;padding:0;border:0;background:var(--soft);border-radius:var(--media-radius,10px);overflow:hidden}
 [data-media-parent=true][data-media-adaptive=true][data-media-stable-grid=true]>.media-tile>img{object-fit:contain;background:transparent;border:0;box-shadow:none}
 [data-media-parent=true][data-media-adaptive=true][data-media-stable-grid=true][data-media-layout=stack]>.media-tile{width:100%;aspect-ratio:3/2}
@@ -865,7 +866,7 @@ html[data-floating="1"] #app>[data-ui-slot~="conversation"]>.composer-frame>.com
 #app .composer>[data-draft-media-picker]{grid-area:plus;align-self:end;justify-self:start;position:relative;z-index:0;display:block;box-sizing:border-box;width:var(--touch);height:var(--touch);min-width:0;min-height:0;max-width:none;max-height:none;margin:0;padding:0;border:0;opacity:0;pointer-events:none;appearance:none;-webkit-appearance:none}
 #app .composer:has(>[data-draft-media-picker]:focus-visible)>#mediaBtn{outline:2px solid var(--control-focus);outline-offset:-2px}
 
-/* CONTENT-AB: shared real/fixture document row, not a speech bubble. */
+/* CONTENT-AB: shared real/fixture content profile, not shell geometry. html[data-floating] deliberately covers both 0 and 1; only actual floating shell rules use [data-floating="1"]. */
 html[data-floating] #app>[data-ui-slot~="conversation"] [data-ui-slot~="message"][data-content-party]{width:100%;max-width:100%;min-width:0;align-self:stretch;display:flex;flex-direction:column;gap:var(--gap-xs);padding:var(--gap-sm) var(--gap-md);border-radius:0;text-align:start}
 html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party=A]{background:var(--surface-selected)}
 html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party=B]{background:transparent}
@@ -914,9 +915,6 @@ html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party][dat
 @media(prefers-reduced-motion:reduce){[data-content-status=loading]::before{animation:none}}
 
 /* Same-minute document continuation: preserve each message node and metadata. */
-html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party][data-content-continuation="true"]{padding-block-start:var(--gap-xs)}
-html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party][data-content-time-shared="true"]{padding-block-end:var(--gap-xs)}
-html[data-floating="1"] #app>[data-ui-slot~="conversation"] [data-content-party][data-content-continuation="true"]{margin-block-start:calc(-1 * var(--app-message-gap))}
 html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party][data-content-time-shared="true"]>[data-ui-slot~="meta"]{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party][data-ui-slot~="message"]>[data-ui-slot~="meta"]{text-align:end}
 
@@ -1076,8 +1074,6 @@ html[data-floating] #app>[data-ui-slot~="conversation"] [data-ui-slot~="message"
  html[data-floating] #app>[data-ui-slot~="conversation"] [data-content-party=A][data-content-mode=chat][data-ui-slot~="message"]>[data-ui-slot~="bubble"]{width:fit-content;max-width:100%}
  #app>[data-ui-slot~="conversation"] [data-content-parent][data-content-wrap=prose],#app>[data-ui-slot~="conversation"] [data-content-parent] [data-content-line=text]{text-wrap:wrap}
  #app>[data-ui-slot~="conversation"] [data-content-parent] [data-content-quantity]{text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:1px;text-underline-offset:.23em}
- /* MEDIA-RECOVERY-01: fixed frame is stable, but every unresolved state remains legible and tappable. */
- #app>[data-ui-slot~="conversation"] [data-live-fixed-image=true] [data-image-state=idle] [data-fixed-image-status],#app[data-live-chat=true] [data-live-fixed-image=true] [data-image-state=loading] [data-fixed-image-status]{font-size:var(--type-caption)}
  [data-media-viewer-stage][data-mobile-live-viewer=true]{--media-view-cap-w:min(max(1px,calc(var(--popup-width,100vw) - 56px)),608px);--media-view-cap-h:min(64dvh,max(1px,calc(var(--popup-height,100dvh) - 296px)));width:min(100%,var(--media-view-cap-w),calc(var(--media-view-cap-h) * var(--media-view-ratio,1)),var(--media-view-source-width,640px));height:auto;aspect-ratio:var(--media-view-ratio,1);min-height:0;margin-inline:auto;background:transparent}
 }
 /* MOBILE-POPUP-01: the Popup parent owns mobile width and spacing; native dialog owns focus. */
@@ -3792,7 +3788,7 @@ function mountLiveChat(root){
  // Read-only recovery is explicit. Removing draft items never deletes an uncertain command.
  function showPendingRecovery(owner,row,kind){
   if(scope!==owner||selected!==row.id)return;
-  setSendStatus(kind==='media'?'Ảnh trước chưa xác nhận. Kiểm tra lệnh trước để mở khóa; không tự gửi lại.':'Tin trước chưa xác nhận. Kiểm tra lệnh trước; không tự gửi lại.');
+  setSendStatus(kind==='media'?'Ảnh trước chưa xác nhận. Kiểm tra lệnh trước để mở khóa; không tự gửi lại.':'Lệnh gửi trước chưa xác nhận. Kiểm tra lệnh trước; không tự gửi lại.');
   const button=Button.create({kind:'text',text:'Kiểm tra lệnh trước',onClick:()=>void recoverPending(owner,row,button)});button.type='button';sendStatus.append(document.createTextNode(' '),button);
  }
  async function recoverPending(owner,row,button){
@@ -3804,7 +3800,7 @@ function mountLiveChat(root){
   try{
    const result=await ActionController.reconcileLegacy({account:owner.accountId,contact:row.id,room,valid,read:async isMedia=>{const thread=await rpc('v0_admin_read',{p_kind:'thread',p_conversation_id:room});const media=isMedia&&valid()?await rpc('v0_admin_media',{p_conversation_id:room}):null;return {thread,media}}});
    if(!valid())return;
-   if(result.status==='confirmed'||result.status==='none'){
+   if(result.status==='confirmed'||(result.status==='none'&&!mediaPending.has(row.id)&&!pending.has(row.id))){
     if(result.status==='confirmed'){
      const prior=mediaPending.get(row.id);if(prior?.client_id===result.key){mediaPending.delete(row.id);for(const item of prior.items)DraftMedia.remove(row.id,item.key)}
      if(pending.get(row.id)?.key===result.key)pending.delete(row.id);
@@ -3818,17 +3814,25 @@ function mountLiveChat(root){
  const mediaOwnerReady=contact=>location.origin==='https://1sl2tp.github.io'&&!!scope?.approved&&!standaloneBills&&ThreadBillAutoPolicy.uuid(scope.accountId)&&ThreadBillAutoPolicy.uuid(contact?.conversationId);
  const mediaItemReady=item=>item.kind==='image'&&['image/png','image/jpeg'].includes(item.mime)&&item.blob instanceof Blob&&item.blob.size>0&&item.blob.size<=15728640&&Number.isInteger(item.width)&&Number.isInteger(item.height)&&item.width>0&&item.height>0&&item.width<=4096&&item.height<=4096&&item.width*item.height<=4000000;
  const mediaDraftStatus=id=>mediaPending.has(id)?'Tin ảnh chưa xác nhận. Bấm Gửi để thử lại cùng tin.':!DraftMedia.list(id).length?'':!mediaOwnerReady(rows.find(r=>r.id===id))?'Chưa có hội thoại hoặc API gửi ảnh chưa sẵn sàng.':DraftMedia.list(id).every(mediaItemReady)?'':'Chỉ gửi PNG/JPEG tối đa 15 MB, 4096 px và 4 triệu pixel mỗi ảnh.';
- liveCanSend=()=>!!scope&&!!selected&&!sending&&!DraftMedia.pending(selected)&&(mediaPending.has(selected)?mediaOwnerReady(rows.find(r=>r.id===selected)):DraftMedia.list(selected).length?mediaOwnerReady(rows.find(r=>r.id===selected))&&!pending.has(selected)&&DraftMedia.list(selected).every(mediaItemReady):!!draft.value.trim());
+ // UI-UNIFY-ROOT-01: a pending command is not a new draft; only the exact same retry may use Send.
+ function legacyDraftConflict(id){
+  const body=Input.commitMessage(draft.value).text,items=DraftMedia.list(id),prior=mediaPending.get(id),textPrior=pending.get(id);
+  if(prior&&(prior.body!==body||prior.items.length!==items.length||prior.items.some((item,i)=>item.key!==items[i]?.key)))return 'media';
+  if(textPrior&&(textPrior.body!==body||items.length))return 'text';
+  return null;
+ }
+ liveCanSend=()=>!!scope&&!!selected&&!sending&&!DraftMedia.pending(selected)&&!legacyDraftConflict(selected)&&(mediaPending.has(selected)?mediaOwnerReady(rows.find(r=>r.id===selected)):DraftMedia.list(selected).length?mediaOwnerReady(rows.find(r=>r.id===selected))&&!pending.has(selected)&&DraftMedia.list(selected).every(mediaItemReady):!!draft.value.trim());
  livePickerContext=()=>scope&&selected?scope:null;
  livePickerValid=session=>!!session&&scope===session;
  liveAttachmentStarted=owner=>attachmentRooms.add(owner);
- liveAttachmentFinished=(owner,session=scope,duplicate=0)=>{if(scope&&selected)updateComposer();if(scope===session&&owner===selected){if(mediaPending.has(owner)&&!DraftMedia.list(owner).length){const row=rows.find(r=>r.id===owner);if(row)showPendingRecovery(scope,row,'media')}else setSendStatus(mediaDraftStatus(owner)||(duplicate?'Đã bỏ qua '+duplicate+' tệp trùng trong bản nháp.':''))}};
+ liveAttachmentFinished=(owner,session=scope,duplicate=0)=>{if(scope&&selected)updateComposer();if(scope===session&&owner===selected){const conflict=!sending&&legacyDraftConflict(owner);if(conflict){const row=rows.find(r=>r.id===owner);if(row)showPendingRecovery(scope,row,conflict)}else setSendStatus(mediaDraftStatus(owner)||(duplicate?'Đã bỏ qua '+duplicate+' tệp trùng trong bản nháp.':''))}};
  function updateComposer(){if(selected)renderDraftMedia();else{$live('[data-draft-media]').replaceChildren();$live('[data-draft-media]').hidden=true}resizeDraft();mediaTrigger.disabled=DraftMedia.busy()||!selected}
  draft.addEventListener('input',()=>{
   if(!scope||!selected||draftOwner?.session!==scope||draftOwner.contact!==selected||active!==selected||root.dataset.screen!=='chat'){
    draft.value=selected?drafts.get(selected)||'':'';updateComposer();return;
   }
   drafts.set(selected,draft.value);updateComposer();
+  if(!sending&&(mediaPending.has(selected)||pending.has(selected))){const row=rows.find(r=>r.id===selected),conflict=legacyDraftConflict(selected);if(row&&conflict)showPendingRecovery(scope,row,conflict);else setSendStatus(mediaPending.has(selected)?mediaDraftStatus(selected):'Chưa xác nhận gửi. Bấm Gửi để thử lại cùng tin.')}
  });
  // Native copy/paste is not rewritten. Only prevent proven cross-room or
  // compound financial text before insertion; unknown clipboard is checked on send.
@@ -4021,7 +4025,7 @@ function mountLiveChat(root){
   if(typeof client.channel==='function'){try{liveChannel=client.channel('0v-live-wake-'+owner.accountId).on('postgres_changes',{event:'*',schema:'public',table:'v21_messages'},()=>wakeLiveSync(owner)).subscribe()}catch{}}
  }
  const resetLiveReadVisibility=()=>{liveReadSeen.clear();liveReadContextKey='';liveReadLastAttempt=null;liveReadTail=null};const resumeLive=()=>{if(document.hidden)return;ScrollController.scheduleProjection();ScrollController.scheduleImagePaint();if(liveSyncOwner){wakeLiveSync(liveSyncOwner,0);schedulePrewarm(liveSyncOwner)}};window.addEventListener('blur',resetLiveReadVisibility);document.addEventListener('visibilitychange',()=>{resetLiveReadVisibility();resumeLive()});window.addEventListener('pageshow',e=>{if(e.persisted){resetLiveReadVisibility();resumeLive()}});window.addEventListener('online',()=>{if(liveSyncOwner)wakeLiveSync(liveSyncOwner,0)});
- async function openThread(row,restore=null,reason=restore?'restore':'contact'){if(!reader)return;const mobile=matchMedia('(max-width:767px)').matches;if(mobile&&reason==='contact'){if(selected===row.id&&root.dataset.screen==='chat'&&navigationPending)return;if(root.dataset.screen==='contacts'&&list.clientHeight)directoryPosition=ScrollController.captureDirectoryPosition(list);if(scrolls[row.id])reason='return'}const owner=scope,cached=getLiveSnapshot(owner,row.conversationId);if(reason==='contact'||reason==='return')cacheMetrics.prewarmOpen={textReady:!!cached&&!LiveChatSnapshotPolicy.needsRefresh(cached,row.latestAt),...prewarmReady(cached,owner)};const retained=!!cached&&!navigationPending&&selected===row.id&&thread.dataset.liveRoom===String(row.conversationId||'')&&!!thread.querySelector('[data-live-message-id]'),n=retained?choice:++choice;if(selected&&selected!==row.id){saveView();if(draftOwner?.session===scope&&draftOwner.contact===selected)drafts.set(selected,draft.value)}if(retained)snapshotRead++;else clearMedia();const same=selected===row.id&&root.dataset.screen==='chat';selected=row.id;active=row.id;draftOwner={session:scope,contact:row.id};pendingLatest[row.id]=0;draft.value=drafts.get(row.id)||'';composer.hidden=false;updateComposer();setSendStatus(mediaDraftStatus(selected));if(!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length){void ActionController.pendingKind(owner.accountId,row.id).then(kind=>{if(kind&&scope===owner&&selected===row.id&&choice===n&&!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length)showPendingRecovery(owner,row,kind)}).catch(()=>{})}renderDirectory();title.textContent=row.name;Avatar.update($live('#currentAvatar'),{text:Avatar.initials(row.name),name:row.name,src:Avatar.publicSource(row.avatarPath,endpoint)});$live('#currentRole').textContent=roleGroup(row.group,row.role)||'Hội thoại';const position=Main.threadPosition(reason,restore?{top:restore.scroll,pinned:restore.bottom,reading:restore.reading}:scrolls[row.id]);const nav=reason==='send'&&same?{epoch:navigationEpoch}:navigateLive('chat',true);scrolls[row.id]=position;thread.dataset.liveRoom=String(row.conversationId||'');if(cached){if(!retained){thread.replaceChildren();renderLiveSnapshot(cached,row,owner,n);}if(!root.hidden&&nav?.epoch===navigationEpoch&&root.dataset.screen==='chat'&&navigationPending)await Main.finishNavigation(nav.epoch,position,saveView)}else {thread.replaceChildren();if(pending.get(row.id)?.message)renderLiveSnapshot({room:row.conversationId,msgs:[],assets:[],mediaKnown:false},row,owner,n);}
+ async function openThread(row,restore=null,reason=restore?'restore':'contact'){if(!reader)return;const mobile=matchMedia('(max-width:767px)').matches;if(mobile&&reason==='contact'){if(selected===row.id&&root.dataset.screen==='chat'&&navigationPending)return;if(root.dataset.screen==='contacts'&&list.clientHeight)directoryPosition=ScrollController.captureDirectoryPosition(list);if(scrolls[row.id])reason='return'}const owner=scope,cached=getLiveSnapshot(owner,row.conversationId);if(reason==='contact'||reason==='return')cacheMetrics.prewarmOpen={textReady:!!cached&&!LiveChatSnapshotPolicy.needsRefresh(cached,row.latestAt),...prewarmReady(cached,owner)};const retained=!!cached&&!navigationPending&&selected===row.id&&thread.dataset.liveRoom===String(row.conversationId||'')&&!!thread.querySelector('[data-live-message-id]'),n=retained?choice:++choice;if(selected&&selected!==row.id){saveView();if(draftOwner?.session===scope&&draftOwner.contact===selected)drafts.set(selected,draft.value)}if(retained)snapshotRead++;else clearMedia();const same=selected===row.id&&root.dataset.screen==='chat';selected=row.id;active=row.id;draftOwner={session:scope,contact:row.id};pendingLatest[row.id]=0;draft.value=drafts.get(row.id)||'';composer.hidden=false;updateComposer();const conflict=!sending&&legacyDraftConflict(selected);if(conflict)showPendingRecovery(owner,row,conflict);else setSendStatus(mediaDraftStatus(selected));if(!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length){void ActionController.pendingKind(owner.accountId,row.id).then(kind=>{if(kind&&scope===owner&&selected===row.id&&choice===n&&!sending&&!pending.has(row.id)&&!mediaPending.has(row.id)&&!DraftMedia.list(row.id).length)showPendingRecovery(owner,row,kind)}).catch(()=>{})}renderDirectory();title.textContent=row.name;Avatar.update($live('#currentAvatar'),{text:Avatar.initials(row.name),name:row.name,src:Avatar.publicSource(row.avatarPath,endpoint)});$live('#currentRole').textContent=roleGroup(row.group,row.role)||'Hội thoại';const position=Main.threadPosition(reason,restore?{top:restore.scroll,pinned:restore.bottom,reading:restore.reading}:scrolls[row.id]);const nav=reason==='send'&&same?{epoch:navigationEpoch}:navigateLive('chat',true);scrolls[row.id]=position;thread.dataset.liveRoom=String(row.conversationId||'');if(cached){if(!retained){thread.replaceChildren();renderLiveSnapshot(cached,row,owner,n);}if(!root.hidden&&nav?.epoch===navigationEpoch&&root.dataset.screen==='chat'&&navigationPending)await Main.finishNavigation(nav.epoch,position,saveView)}else {thread.replaceChildren();if(pending.get(row.id)?.message)renderLiveSnapshot({room:row.conversationId,msgs:[],assets:[],mediaKnown:false},row,owner,n);}
  try{if(scope!==owner||choice!==n||nav?.epoch!==navigationEpoch)return;const snapshot=await fetchLiveSnapshot(row,owner,n);if(!snapshot||nav?.epoch!==navigationEpoch)return;renderLiveSnapshot(snapshot,row,owner,n,{preserve:!navigationPending});if(!cached&&!root.hidden&&nav?.epoch===navigationEpoch&&root.dataset.screen==='chat'&&navigationPending)await Main.finishNavigation(nav.epoch,position,saveView);else if(nav?.epoch===navigationEpoch&&!restoring&&!navigationPending)draftForm.inert=false}catch(error){if(scope===owner&&choice===n&&nav?.epoch===navigationEpoch){navigationPending=false;draftForm.inert=false;if(!cached)thread.replaceChildren(text('caption','Không đọc được hội thoại. Chọn lại danh bạ.','p'));if(restoring&&!cached&&root.hidden)throw error}}finally{if(scope===owner&&choice===n&&liveSyncDirty)wakeLiveSync(owner)}
  }
  // CACHE-04d: one lease set per live image group, retained by connected DOM or active viewer.
@@ -4133,7 +4137,7 @@ function mountLiveChat(root){
     if(outcome==='conflict'){const kind=await ActionController.pendingKind(owner.accountId,id);if(scope===owner&&selected===id)showPendingRecovery(owner,contact,kind)}else setSendStatus(messages[outcome]||'Chưa thể khóa lệnh gửi an toàn. Chưa gửi tin.');
    }
   }catch{if(scope===owner&&selected===id)setSendStatus('Không thể lưu mã lệnh an toàn. Giữ nội dung và thử lại, không tự gửi.')}
-  finally{ActionController.release(lease);if(scope===owner){sending=false;send.removeAttribute('aria-busy');updateComposer();if(liveSyncDirty)wakeLiveSync(owner)}}
+  finally{ActionController.release(lease);if(scope===owner){sending=false;send.removeAttribute('aria-busy');updateComposer();const conflict=selected===id&&legacyDraftConflict(id);if(conflict)showPendingRecovery(owner,contact,conflict);if(liveSyncDirty)wakeLiveSync(owner)}}
  }
  // MEDIA-SEND-01 E6 — use the authenticated official owner; never send client proof.
  async function mediaRequest(owner,contact,batch,action,payload,blob=null){
@@ -4230,7 +4234,7 @@ function mountLiveChat(root){
     if(outcome==='conflict'){const kind=await ActionController.pendingKind(owner.accountId,id);if(scope===owner&&selected===id)showPendingRecovery(owner,contact,kind)}else setSendStatus(messages[outcome]||'Chưa thể khóa lệnh gửi ảnh an toàn.');
    }else if(current()&&selected===id&&outcome==='stale')setSendStatus(mediaDraftStatus(id));
   }catch{if(current()&&selected===id)setSendStatus(confirmed?'Đã gửi ảnh. Đang đồng bộ tin nhắn.':'Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.')}
-  finally{ActionController.release(lease);if(scope===owner){sending=false;updateComposer();if(liveSyncDirty||confirmed)wakeLiveSync(owner)}}
+  finally{ActionController.release(lease);if(scope===owner){sending=false;updateComposer();const conflict=selected===id&&legacyDraftConflict(id);if(conflict)showPendingRecovery(owner,contact,conflict);if(liveSyncDirty||confirmed)wakeLiveSync(owner)}}
  }
  async function signout(){eraseBillProgress();try{QuickMessageAPI.forget(sessionStorage)}catch{}const k=viewKey();if(k)try{sessionStorage.removeItem(k)}catch{}clear();try{const result=await client?.auth.signOut({scope:'local'});if(result?.error)throw result.error;show('guest');status.textContent='Đã đăng xuất.'}catch{bootStatus.textContent='Chưa xác nhận đăng xuất. Thử lại.';retryBoot.hidden=false}}
  login.addEventListener('submit',e=>{e.preventDefault();void connect(true)});

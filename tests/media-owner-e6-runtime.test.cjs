@@ -53,7 +53,7 @@ function fixture(n=1,fail=''){
    return response(200,{ok:true,ack:state.ack});
   }
  };
- const factory=new Function('state','mocks','account','room','peer','journal',String.raw`
+ const factory=new Function('state','mocks','account','room','peer','journal','assert',String.raw`
  const {crypto,location,ThreadBillAutoPolicy,DraftMedia,Input,client,fetch}=mocks;
  const globalThis={crypto,localStorage:journal.storage,navigator:{locks:journal.locks}};
  const endpoint='https://fixture.invalid',publicKey='fixture-key',standaloneBills=false,root={dataset:{screen:'chat'}},draft=state.draft,drafts=new Map(),pending=new Map();
@@ -70,7 +70,7 @@ function fixture(n=1,fail=''){
  const isTextComposing=()=>false,updateComposer=()=>{},setSendStatus=x=>{state.status=x;state.recovery=null},loadDirectory=async()=>{state.refresh++},fetchLiveSnapshot=async()=>({}),renderLiveSnapshot=()=>{},wakeLiveSync=()=>{state.wakes++};
  state.revoke=()=>{scope=null;rows=[];mediaPending.clear()};
  `+actionPolicy+policy+gate+impl+';return {send:sendOwnerMedia,can:liveCanSend,pending:mediaPending,status:mediaDraftStatus};');
- const reopen=()=>factory(state,mocks,account,room,peer,journal);const api=reopen();return {state,journal,reopen,...api};
+ const reopen=()=>factory(state,mocks,account,room,peer,journal,assert);const api=reopen();return {state,journal,reopen,...api};
 }
 test('actual runtime 1–8 ordered media and full canonical ACK',async()=>{for(let n=1;n<=8;n++){const f=fixture(n);assert(f.can());await f.send();assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0);assert.equal(f.state.draft.value,'');assert.equal(f.pending.size,0);assert.equal(f.state.wakes,1);assert.equal(f.state.requests.filter(x=>x.type==='upload').length,n);assert.equal(f.state.status,'')}});
 for(const fail of ['upload','finish','ack'])test('actual runtime same-key recovery: '+fail,async()=>{const f=fixture(8,fail);await f.send();assert.equal(f.pending.size,1);assert.equal(f.state.items.length,8);assert(f.can());const before=f.state.ticket.client_id;await f.send();assert.equal(f.state.ticket.client_id,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.items.length,0)});
@@ -108,14 +108,18 @@ test('two runtime instances cannot prepare the same in-flight batch twice',async
 
 test('MEDIA-RECOVERY-01: remove failed media draft and preserve new caption; read-only positive ACK frees lock',async()=>{
  const f=fixture(2,'finish');await f.send();assert.equal(f.pending.size,1);assert.equal(f.state.commits,1);
- f.state.items=[];f.state.draft.value='tin mới giữ nguyên';const before=f.state.requests.length;
+ f.state.items=[];f.state.draft.value='tin mới giữ nguyên';assert(!f.can(),'new text is not a retry of removed media');const before=f.state.requests.length;
  await f.send();assert.equal(f.state.requests.length,before);assert.equal(f.state.recovery?.text,'Kiểm tra lệnh trước');
  f.state.recovery.click();await settle(()=>f.state.status.includes('Đã đối chiếu lệnh trước'));
- assert.equal(f.state.requests.length,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.draft.value,'tin mới giữ nguyên');assert.equal(f.state.reads,2);
+ assert.equal(f.state.requests.length,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.draft.value,'tin mới giữ nguyên');assert.equal(f.state.reads,2);assert(f.can(),'canonical proof unlocks the newer text draft');
 });
 test('MEDIA-RECOVERY-01: absent canonical proof cannot cancel uncertain upload into a fresh command',async()=>{
  const f=fixture(1,'upload');await f.send();assert.equal(f.state.commits,0);
- f.state.items=[];f.state.draft.value='tin mới';const before=f.state.requests.length;
+ f.state.items=[];f.state.draft.value='tin mới';assert(!f.can());const before=f.state.requests.length;
  await f.send();assert(f.state.recovery);f.state.recovery.click();await settle(()=>f.state.status.includes('Chưa có bằng chứng'));
- assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert.equal(f.state.reads,2);
+ assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert.equal(f.state.reads,2);assert(!f.can(),'unknown ACK stays held');
 });
+
+ test('UI-UNIFY-ROOT-01: journal missing is not proof of a RAM pending command being cancelled',async()=>{
+ const f=fixture(1,'upload');await f.send();assert.equal(f.pending.size,1);f.state.items=[];f.state.draft.value='tin mới';f.journal.data.clear();const before=f.state.requests.length;await f.send();assert(f.state.recovery);f.state.recovery.click();await settle(()=>f.state.status.includes('Chưa có bằng chứng'));assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert(!f.can());
+ });
