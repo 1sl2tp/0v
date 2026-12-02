@@ -1,0 +1,61 @@
+name: ACTION-OUTBOX-01 isolated real Auth AAL2
+on:
+  pull_request:
+    branches: [main]
+    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-auth.yml']
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture_only
+          POSTGRES_DB: outbox_auth_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d outbox_auth_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      OUTBOX_AUTH_FIXTURE: '1'
+      FIXTURE_JWT_SECRET: local-outbox-fixture-only-not-a-production-key-2026
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGDATABASE: outbox_auth_fixture
+      PGPASSWORD: fixture_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          test "$(psql -X -Atc 'select current_database()')" = outbox_auth_fixture
+          psql -X -v ON_ERROR_STOP=1 -c 'create schema if not exists auth; create role anon nologin; create role authenticated nologin; create role service_role nologin;'
+          docker run -d --name outbox-auth-fixture --network host \
+            -e GOTRUE_API_HOST=127.0.0.1 -e GOTRUE_API_PORT=19999 \
+            -e API_EXTERNAL_URL=http://127.0.0.1:19999 \
+            -e GOTRUE_SITE_URL=http://127.0.0.1:19999 \
+            -e GOTRUE_DB_DRIVER=postgres -e GOTRUE_DB_NAMESPACE=auth \
+            -e GOTRUE_DB_DATABASE_URL=postgres://postgres:fixture_only@127.0.0.1:5432/outbox_auth_fixture \
+            -e GOTRUE_JWT_SECRET="$FIXTURE_JWT_SECRET" -e GOTRUE_JWT_EXP=3600 \
+            -e GOTRUE_JWT_AUD=authenticated -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated \
+            -e GOTRUE_JWT_ADMIN_ROLES=service_role -e GOTRUE_JWT_ISSUER=http://127.0.0.1:19999 \
+            -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e GOTRUE_MAILER_AUTOCONFIRM=true \
+            -e GOTRUE_DISABLE_SIGNUP=false -e GOTRUE_MFA_TOTP_ENROLL_ENABLED=true -e GOTRUE_MFA_TOTP_VERIFY_ENABLED=true \
+            supabase/gotrue:v2.199.0
+          for i in $(seq 1 60); do if curl -fsS http://127.0.0.1:19999/health >/dev/null; then exit 0; fi; sleep 2; done
+          exit 1
+      - run: npm install --no-save --no-package-lock @supabase/supabase-js@2.57.4
+      - run: node staging/action-outbox-01/auth-aal2-local.mjs
+      - if: failure()
+        run: docker logs --tail 30 outbox-auth-fixture 2>&1 | sed -E 's/(eyJ)[A-Za-z0-9._-]+/[redacted]/g'
+      - if: always()
+        run: docker rm -f outbox-auth-fixture || true
