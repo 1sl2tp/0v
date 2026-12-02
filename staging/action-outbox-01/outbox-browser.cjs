@@ -25,5 +25,20 @@ const source=fs.readFileSync('staging/action-outbox-01/outbox.mjs','utf8').repla
  const fenced=await b.evaluate(async({scope,intent})=>{let reopened=false,blocked=false;try{await createOutbox({scope,isAuthorized:()=>true,send:()=>{},verifyAck:()=>false,classify:()=> 'permanent'})}catch{reopened=true}
  const fresh=await createOutbox({scope:{...scope,fence:'fresh-after-revoke'},isAuthorized:()=>true,send:()=>{throw Error('unexpected send')},verifyAck:()=>false,classify:()=> 'permanent'});try{await fresh.admit({contact:intent.contact,room:intent.room,body:'new attempt',assets:[]},()=>true)}catch{blocked=true}fresh.close();
  const raw=await new Promise((resolve,reject)=>{const q=indexedDB.open('0v-action-outbox-e1',1);q.onsuccess=()=>{const db=q.result,r=db.transaction('commands').objectStore('commands').get(scope.account+':'+intent.key);r.onsuccess=()=>{db.close();resolve(r.result)};r.onerror=()=>reject(r.error)};q.onerror=()=>reject(q.error)});return {reopened,blocked,uncertain:raw?.state==='uncertain'&&!('body'in raw)&&!('assets'in raw)&&raw.key===intent.key}}, {scope:revokeScope,intent});assert.deepEqual(fenced,{reopened:true,blocked:true,uncertain:true});await b.evaluate(()=>raceBox.close());
+ // Privacy: inspect raw IDB, tamper authenticated metadata and ciphertext, then verify zero writer calls.
+ const privacy=await a.evaluate(async()=>{const scope={account:crypto.randomUUID(),fence:'privacy-fixture'},contact=crypto.randomUUID(),room=crypto.randomUUID(),key='0v:'+crypto.randomUUID();let calls=0;
+  const options={scope,isAuthorized:()=>true,send:async()=>{calls++;throw Error('unexpected writer')},verifyAck:()=>false,classify:()=> 'permanent',online:()=>true};
+  const o=await createOutbox(options),blob=new Blob([new Uint8Array([1,2,3,4])],{type:'image/png'}),sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),n=>n.toString(16).padStart(2,'0')).join('');
+  await o.enqueue({contact,room,key,body:'private text',assets:[{id:crypto.randomUUID(),blob,sha256,width:1,height:1}]});
+  const db=await new Promise((resolve,reject)=>{const q=indexedDB.open('0v-action-outbox-e1',1);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)});
+  const all=()=>new Promise((resolve,reject)=>{const q=db.transaction('commands').objectStore('commands').getAll();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error)});
+  const put=r=>new Promise((resolve,reject)=>{const tx=db.transaction('commands','readwrite');tx.objectStore('commands').put(r);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});
+  const rows=await all(),raw=rows.find(r=>r.id===scope.account+':'+key),k=rows.find(r=>r.account===scope.account&&r.state==='payload-key');
+  const sealed=raw?.sealedVersion===1&&!('body'in raw)&&!('buffer'in raw.assets[0])&&raw.cipher.byteLength===raw.bytes+16&&k?.cryptoKey?.extractable===false;
+  const recovered=(await o.list())[0];const roundTrip=recovered.body==='private text'&&Array.from(new Uint8Array(await recovered.assets[0].blob.arrayBuffer())).join(',')==='1,2,3,4';
+  let metadataDenied=false,cipherDenied=false;await put({...raw,room:crypto.randomUUID()});try{await o.wake()}catch{metadataDenied=true}
+  const damaged=raw.cipher.slice(0);new Uint8Array(damaged)[0]^=1;await put({...raw,cipher:damaged});try{await o.wake()}catch{cipherDenied=true}
+  await o.revoke();const left=(await all()).filter(r=>r.account===scope.account);db.close();return {sealed,roundTrip,metadataDenied,cipherDenied,calls,purged:left.every(r=>r.state==='revoked-fence')}});
+ assert.deepEqual(privacy,{sealed:true,roundTrip:true,metadataDenied:true,cipherDenied:true,calls:0,purged:true});
  console.log('ACTION-OUTBOX E1 '+engine.name()+' PASS: 20 repeats, offline, reload exact media bytes/IDs, lost ACK, bounded backoff, same-origin two-tab drain, account isolation, revoke purge; synthetic writer only');
  }finally{await browser.close()}}})().catch(e=>{console.error(e);process.exitCode=1});
