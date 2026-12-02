@@ -24,7 +24,7 @@
  async function stageStart(owner){
   const {data,error}=await client.auth.getSession(),fence=stageFence(data?.session?.access_token);if(error||!fence||!ThreadBillAutoPolicy.uuid(data?.session?.user?.id)||scope!==owner)throw Error('outbox_scope');
   owner.outboxFence=fence;owner.outboxAuthUser=data.session.user.id;stageOwner=owner;
-  const outbox=await StageOutbox.createOutbox({scope:{account:owner.accountId,fence},isAuthorized:()=>scope===owner&&owner.approved===true&&stageOwner===owner,onInvalidated:()=>{if(scope===owner){void stageStop(false);clear();show('guest')}},classify:e=>/outbox_scope|invalid_send_response|media_ack|media_ticket_paths|outbox_corrupt|permission|forbidden|unauthor/i.test(String(e?.message||e))?'permanent':'transient',send:async record=>{
+  const outbox=await StageOutbox.createOutbox({onAck:(record,ack,valid)=>ActionController.acknowledgeOutbox(record,valid),scope:{account:owner.accountId,fence},isAuthorized:()=>scope===owner&&owner.approved===true&&stageOwner===owner,onInvalidated:()=>{if(scope===owner){void stageStop(false);clear();show('guest')}},classify:e=>/outbox_scope|invalid_send_response|media_ack|media_ticket_paths|outbox_corrupt|permission|forbidden|unauthor/i.test(String(e?.message||e))?'permanent':'transient',send:async record=>{
    await stageAuthorize(owner,record);const row=rows.find(r=>r.id===record.contact&&r.conversationId===record.room);
    if(!record.assets.length){
     const result=await rpc('v0_admin_send_text',{p_contact_id:record.contact,p_client_id:record.key,p_body:record.body});
