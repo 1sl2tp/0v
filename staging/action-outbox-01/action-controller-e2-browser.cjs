@@ -18,4 +18,23 @@ const source=core+'\n'+session+'\n'+bridge+'\n'+legacySource+'\nwindow.createOut
  const s=createOutboxSession({controller:ActionController,outbox:o,authorized:()=>true,online:()=>online,visible:()=>true,project:rows=>{restored=rows.length},accepted:()=>{}});
  await s.start();const before=restored;online=true;window.dispatchEvent(new Event('online'));const deadline=Date.now()+5000;while(restored&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));const recent=await s.admit({account:f.scope.account,...f.a,body:'text fixture',assets:[],valid:()=>true});let oldCalls=0;const oldRecent=await LegacyActionController.runText({account:f.scope.account,contact:f.a.contact,body:'text fixture',valid:()=>true,sessionValid:()=>true},()=>{oldCalls++});const out={before,after:restored,calls,canonical:canonical.size,recent:recent.status,key:recent.key,oldRecent,oldCalls};await s.stop({revoke:true});return out},f);
  assert.deepEqual(final,{before:2,after:0,calls:2,canonical:2,recent:'recent-legacy',key:f.textKey,oldRecent:'recent',oldCalls:0});console.log('ACTION-OUTBOX E2a '+engine.name()+' PASS: exact ActionController bridge, atomic local IDs/payload, legacy unknown ACK blocked, 20 attempts, text and 8 images, immediate isolated UI projection, reconnect/F5, recent ACK dedup; synthetic adapter');
+
+ // Simulate storage abort after legacy marker but before durable admission. Same
+ // session must recover reserved ID; different session must never inherit it.
+ const race=await p.evaluate(async()=>{
+  const scope={account:crypto.randomUUID(),fence:'reservation-original'},contact=crypto.randomUUID(),room=crypto.randomUUID(),body='reservation fixture';
+  let calls=0,verifyCalls=0,t=0;
+  const box=await createOutbox({scope,isAuthorized:()=>true,send:async r=>{calls++;return {kind:'text',id:r.key.slice(3)}},verifyAck:()=>++verifyCalls>1,classify:()=> 'transient',online:()=>true,now:()=>t,onAck:(r,a,v)=>ActionController.acknowledgeOutbox(r,v)});
+  const intent={account:scope.account,contact,room,body,assets:[],valid:()=>true};
+  const fault={...box,admit:async(i,v,reservation)=>{reservation.reserve({key:'0v:'+crypto.randomUUID(),assetIds:[]});throw Error('fixture transaction aborted')}};
+  let aborted=false;try{await ActionController.admitOutbox({...intent,outbox:fault})}catch{aborted=true}
+  const journal=JSON.parse(localStorage.getItem('0v.action.text.v1')),marker=Object.values(journal).find(x=>x.outboxFence===scope.fence);
+  const other=await createOutbox({scope:{...scope,fence:'reservation-different'},isAuthorized:()=>true,send:()=>{throw Error('foreign send')},verifyAck:()=>false,classify:()=> 'permanent',online:()=>true});
+  const denied=await ActionController.admitOutbox({...intent,outbox:other});other.close();
+  const recovered=await ActionController.admitOutbox({...intent,outbox:box});
+  const first=await box.wake();t=1000;const second=await box.wake();const left=(await box.list()).length;
+  box.close();return {aborted,denied:denied.status,recovered:recovered.key===marker.key,first,second,calls,verifyCalls,left};
+ });
+ assert.deepEqual(race,{aborted:true,denied:'legacy-unknown',recovered:true,first:'retry',second:'acknowledged',calls:1,verifyCalls:2,left:0});
+ console.log('ACTION-OUTBOX E3e '+engine.name()+' PASS: reservation crash exact ID, different session blocked, persisted canonical receipt retries read only, one writer call');
  }finally{await browser.close()}}})().catch(e=>{console.error(e);process.exitCode=1});

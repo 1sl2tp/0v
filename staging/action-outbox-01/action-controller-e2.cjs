@@ -21,7 +21,7 @@ source=source.replace(anchor,`
     const fenceHash=await outboxDigest(e,salt,payload),legacyHash=await digest(e.crypto,JSON.stringify([salt,payload]));
     if(!valid())return {status:'stale'};
     if(old?.ackAt===null){
-     if(old.outboxV2!==true||old.fingerprint!==fenceHash||(old.assetIds?.length||0)!==assets.length)return {status:'legacy-unknown'};
+     if(old.outboxV2!==true||!outbox.matchesFence(old.outboxFence)||old.fingerprint!==fenceHash||(old.assetIds?.length||0)!==assets.length)return {status:'legacy-unknown'};
      // A crash between journal reservation and IDB completion recovers only the exact reserved IDs.
      // An uncertain revoked IDB record remains blocked by outbox.admit.
      return outbox.admit({contact,room,body,assets},valid,{key:old.key,assetIds:old.assetIds||[],reserve:()=>{}});
@@ -31,7 +31,7 @@ source=source.replace(anchor,`
     if(!old&&Object.keys(records).length>=maxRecords)return {status:'full'};
     return outbox.admit({contact,room,body,assets},valid,{reserve:({key,assetIds})=>{
      if(!valid())throw Error('action_scope');
-     const marker={key,salt,fingerprint:fenceHash,at:e.now(),ackAt:null,outboxV2:true,...(assetIds.length?{assetIds}:{})};
+     const marker={key,salt,fingerprint:fenceHash,at:e.now(),ackAt:null,outboxV2:true,outboxFence:outbox.reservationFence(),...(assetIds.length?{assetIds}:{})};
      if(!recordOK(marker))throw Error('action_journal_invalid_command');
      // Old v13.310 cannot match this domain-separated fingerprint and cannot allocate another ID.
      // Reserve synchronously before IDB add. If either store fails, the reserved ID is recoverable.
@@ -45,7 +45,7 @@ source=source.replace(anchor,`
   return e.locks.request(journalName+':'+k,{mode:'exclusive'},()=>e.locks.request(journalName,{mode:'exclusive'},async()=>{
    if(!valid())throw Error('action_scope');
    const records=readJournal(e.storage),old=records[k];
-   if(!old||old.key!==record.key||old.outboxV2!==true)throw Error('action_journal_conflict');
+   if(!old||old.key!==record.key||old.outboxV2!==true||old.outboxFence!==record.fence)throw Error('action_journal_conflict');
    const fenceHash=await outboxDigest(e,old.salt,payload),legacyHash=await digest(e.crypto,JSON.stringify([old.salt,payload]));
    if(!valid())throw Error('action_scope');
    if(old.ackAt!==null){if(old.fingerprint!==legacyHash)throw Error('action_journal_conflict');return}

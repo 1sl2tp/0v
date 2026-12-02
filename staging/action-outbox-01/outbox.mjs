@@ -80,5 +80,5 @@ export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,o
  async function revoke(){dead=true;abort?.abort();try{localStorage.setItem(revocationKey,'1')}catch{}window.removeEventListener('storage',onRevoke);
   try{await serial(()=>tx(db,true,(rows,store)=>{store.put({id:revocationKey,account:identity.account,fence:identity.fence,state:'revoked-fence',bytes:0});for(const r of rows)if(mine(r)&&commandRow(r)&&r.state!=='uncertain'){if(r.attempted)store.put({id:r.id,account:r.account,fence:r.fence,contact:r.contact,room:r.room,key:r.key,assetIds:r.assets.map(a=>a.id),receipt:r.receipt||null,state:'uncertain',bytes:0});else store.delete(r.id)}else if(mine(r)&&r.state==='acknowledged')store.delete(r.id)}))}finally{db.close()}}
  function close(){dead=true;abort?.abort();window.removeEventListener('storage',onRevoke);db.close()}
- return Object.freeze({enqueue,admit,list,wake,revoke,close,isActive:valid,matchesAccount:account=>account===identity.account});
+ return Object.freeze({enqueue,admit,list,wake,revoke,close,isActive:valid,matchesAccount:account=>account===identity.account,matchesFence:fence=>fence===identity.fence,reservationFence:()=>identity.fence});
 }

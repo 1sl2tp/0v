@@ -16,7 +16,7 @@ function build(){
  html=once(html,' async function signout(){eraseBillProgress();',' async function signout(){await stageStop(true);eraseBillProgress();');
  html=once(html,"if(event==='SIGNED_OUT'){eraseBillProgress();","if(event==='SIGNED_OUT'){void stageStop(true);eraseBillProgress();");
  html=once(html,'saveView();eraseBillProgress();clear();bootStatus.textContent=','saveView();await stageStop(true);eraseBillProgress();clear();bootStatus.textContent=');
- html=once(html,'await loadDirectory();if(scope!==captured)return;if(packageEnabled)','await loadDirectory();if(scope!==captured)return;await stageStart(captured);if(scope!==captured)return;if(packageEnabled)');
+ html=once(html,'await loadDirectory();if(scope!==captured)return;if(packageEnabled)','await loadDirectory();if(scope!==captured)return;if(!standaloneBills)await stageStart(captured);if(scope!==captured)return;if(packageEnabled)');
  html=once(html,' const id=contact.id,previous=pending.get(id);',' if(!standaloneBills)return stageAdmit(owner,contact,body,[]);\n const id=contact.id,previous=pending.get(id);');
  html=once(html," const route=navigationEpoch,lease=ActionController.claim(owner,'media:'+id);"," if(!standaloneBills)return stageAdmit(owner,contact,body,items);\n const route=navigationEpoch,lease=ActionController.claim(owner,'media:'+id);");
  html=once(html,'const valid=()=>scope===owner&&owner.approved&&rows.some(r=>r.id===contact.id&&r.conversationId===batch.room);','const valid=()=>scope===owner&&owner.approved&&(!owner.outboxFence||stageCurrent(owner))&&rows.some(r=>r.id===contact.id&&r.conversationId===batch.room);');

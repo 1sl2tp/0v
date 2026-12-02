@@ -5,7 +5,9 @@ const once=(a,b)=>{assert.equal(html.split(a).length,2,'source anchor '+a);html=
 // Native dialog remains focus/modal owner. Set its viewport while detached,
 // so showModal performs only one attached layout; viewport events maintain geometry.
 once('document.body.append(d);this.layout(true);d.showModal();this.layout();','this.layout(true);document.body.append(d);d.showModal();');
-// E3b containment was not accepted. Keep existing CSS, gradient, backdrop and focus.
-// Isolate detached-layout change alone; do not change original audit or thresholds.
+// E3d trace: open and close frames fail even solid/no-shadow; keep exact gradient.
+// Test native backdrop as an isolated compositing layer with equivalent black 35% dim.
+// Do not touch #app transform/containment or keyboard/scroll owners.
+once('dialog[data-ui-slot~="sample-dialog"]::backdrop{background:rgba(0,0,0,.35)}','dialog[data-ui-slot~="sample-dialog"]::backdrop{background:rgba(0,0,0,.35)}\n@media(max-width:767px){html[data-floating="1"] dialog[data-popup-parent][data-popup-kind="standard"][data-glass=g2]::backdrop{background:#000;opacity:.35;will-change:opacity}}');
 fs.writeFileSync('index.html',html);
-console.log('GLASS-05 E3c detached-layout only; original audit and thresholds unchanged');
+console.log('GLASS-05 E3e native backdrop compositing candidate; original audit and thresholds unchanged');
