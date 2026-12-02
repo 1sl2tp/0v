@@ -1,0 +1,24 @@
+name: GLASS-05 isolated PopupController paint candidate
+on:
+  pull_request:
+    branches: [main]
+    paths: ['staging/action-outbox-01/popup-glass-candidate.cjs','.github/workflows/glass-popup-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Apply candidate to disposable checkout only
+        run: node staging/action-outbox-01/popup-glass-candidate.cjs
+      - name: Original unmodified WebKit audit at four widths
+        run: node audit-api-browser.cjs --webkit-tail
+      - if: always()
+        run: git restore index.html
