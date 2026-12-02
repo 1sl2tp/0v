@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.309)
+## 00. Chỉ mục rule đang có hiệu lực (v13.310)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2390,3 +2390,7 @@ MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static shared
 ### MEDIA-DRAFT-FIT-01 — v13.309
 - Outgoing live still-image normalization is owned by MediaController before draft admission. Preserve byte-identical valid PNG/JPEG; fit decoded larger still PNG/JPEG (HEIC/HEIF only when decoder supports it) to the existing owner limits of 4MP, 4096px and 15MB. Preserve aspect ratio, source fingerprint dedup and exact transmitted-byte manifest/hash. Reject unsupported/unsafe inputs, do not flatten animated formats. One sequential draft ingress; revoke temporary ObjectURLs, recheck owner/room/epoch before commit. No keyboard, cache, backend policy or ledger change.
 - Exact staging candidate 1245eca/run46800366615 job143184941583 Chromium/WebKit PASS: 12MP JPEG + 7.68MP PNG fitted to 1732x2309, small PNG unchanged; image-only, repeat picker, lost ACK/F5 and exact hash, one canonical commit. PR API run46800805047 job143186446621 failed only active RULES version header mismatch (all other audit checks passed); synchronize header, never weaken the audit. Physical native device still pending.
+
+
+### ACTION-OUTBOX-01 E1 — v13.310 staging only (#352)
+- New ActionController.createOutbox is an encrypted durable admission primitive, not a second transport. Existing owner calls and composer remain unchanged/unactivated until integration. AES-GCM per payload part, nonextractable per account/session generation key in IDB, associated-data binding; same origin is the security boundary. Atomic encrypted payload + metadata commit, 16 pending / 160 MiB, exact normalized bytes/hash and ordered IDs, duplicate intent in same partition, no automatic expiration into new IDs. Scope revoke deletes payload and key, leaves unknown command tombstones; no recovery across unrelated session without explicit reconciliation. Global Web Lock drain, bounded retry of classified transient failures and exact ACK contract. Actual auth adapter, legacy journal handover, optimistic projection, native and full runtime gates still required. No production SQL, ledger, Render or owner change.
