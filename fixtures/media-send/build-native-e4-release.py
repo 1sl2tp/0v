@@ -7,7 +7,7 @@ old=baseline.read_bytes()
 src=(root/"index.html").read_bytes()
 v=json.loads((root/"version.json").read_text())
 assert blob(old)=="e876e2c0db66db052a40f5f763f8a1444ad6afad"
-assert blob(src)==v["gitBlobSha"]=="a56a6aa282072d750cb901fe0090a69893105f69"
+assert blob(src)==v["gitBlobSha"]=="f266c1b29483b8a82f56001d633066e31cef2763"
 assert src==(root/v["snapshot"]).read_bytes()
 p=native/"index.html"; b=p.read_bytes()
 assert blob(b)=="11c10fd5a828a36a139602728d0190a1b2a05b51"
@@ -35,11 +35,11 @@ p.write_bytes(b)
 sdk=native/"fixture-sdk.js"
 data=sdk.read_text()
 assert data.count("5c7cd2f30356a988340c6e0e78e032bb410292ec")==2
-data=data.replace("5c7cd2f30356a988340c6e0e78e032bb410292ec","8f64f26dd935cec8f59d2ab1286fca051791ee56")
+data=data.replace("5c7cd2f30356a988340c6e0e78e032bb410292ec",v["gitBlobSha"])
 data=data.replace("syntheticAuth:true,productionNetworkBlocked:true","candidateBlob:'"+v["gitBlobSha"]+"',sharedReleaseEnabled:false,syntheticAuth:true,productionNetworkBlocked:true")
 sdk.write_text(data)
 (native/"README.txt").write_text("""TEST ONLY / Native E4 v13.308
-Exact candidate 8f64f26, blob a56a6aa282072d750cb901fe0090a69893105f69.
+Updated candidate, blob f266c1b29483b8a82f56001d633066e31cef2763.
 Unzip and serve all files on an isolated HTTPS origin trusted by the iPhone.
 NEVER host on 1sl2tp.github.io or use customer data. CSP blocks network; fixture Auth only.
 Safari and Add to Home Screen standalone PWA, on physical iPhone:

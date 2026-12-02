@@ -9,7 +9,7 @@ const test=`
  const {readFileSync}=await import("node:fs");
  const {chromium,webkit}=await import("playwright");
  const local="http://127.0.0.1:8765",name="Khách media mẫu",seed=randomUUID(),caption=prep.body;
- const raw=readFileSync(process.env.COMPOSER_SOURCE),source=raw.toString();\n assert.equal(createHash("sha1").update("blob "+raw.length+"\\0").update(raw).digest("hex"),"a56a6aa282072d750cb901fe0090a69893105f69");
+ const raw=readFileSync(process.env.COMPOSER_SOURCE),source=raw.toString();\n assert.equal(createHash("sha1").update("blob "+raw.length+"\\0").update(raw).digest("hex"),"f266c1b29483b8a82f56001d633066e31cef2763");
  let html=source;
  const patch=(a,b)=>{assert.equal(html.split(a).length,2,"browser exact anchor");html=html.replace(a,()=>b)};
  patch("const mediaOwnerReady=contact=>location.origin==='https://1sl2tp.github.io'", "const mediaOwnerReady=contact=>location.origin==='http://127.0.0.1:8765'");
@@ -83,7 +83,7 @@ const test=`
    assert.equal(await offPage.locator('[data-shared-media-action]').count(),0);assert.deepEqual(offCalls,[]);
    await off.close();
    await open(a);await open(b);
-   const menu=p=>p.locator('[data-shared-media-action]');
+   const menu=p=>p.locator('.conversation>.panel-head>[data-shared-media-action]');
    const dialog=p=>p.getByRole('dialog',{name:'Chuyển gửi giữa thiết bị'});
    denyCapability=true;await menu(a).click();await a.getByText('Máy chủ chưa hỗ trợ chuyển gửi an toàn. Không gửi hoặc chuyển quyền.',{exact:true}).waitFor();
    assert.equal(await dialog(a).count(),0);assert.deepEqual(callsA,['capability']);assert.equal(counts(),"0,0,0");

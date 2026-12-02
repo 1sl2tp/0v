@@ -78,7 +78,7 @@ jobs:
           test "$API_URL" = http://127.0.0.1:54321
           export OWNER_SOURCE_DIR="$GITHUB_WORKSPACE/owner-source"
           export COMPOSER_SOURCE="$GITHUB_WORKSPACE/index.html"
-          test "$(git hash-object "$COMPOSER_SOURCE")" = a56a6aa282072d750cb901fe0090a69893105f69
+          test "$(git hash-object "$COMPOSER_SOURCE")" = f266c1b29483b8a82f56001d633066e31cef2763
           cmp index.html release-v13.308.html
           stage="$RUNNER_TEMP/0v-actual-owner-source"
           mkdir -p "$stage"

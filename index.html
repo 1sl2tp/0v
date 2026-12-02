@@ -3748,8 +3748,11 @@ function mountLiveChat(root){
   finally{ActionController.release(lease)}
  }
  if(sharedMediaReleaseEnabled){
-  const transferButton=Button.create({kind:'text',text:'Chuyển gửi giữa thiết bị',onClick:()=>void openSharedMedia()});
-  transferButton.type='button';transferButton.dataset.sharedMediaAction='true';frame.prepend(transferButton);
+  const transferButton=Button.create({kind:'icon',icon:'forward',label:'Chuyển gửi giữa thiết bị',onClick:()=>void openSharedMedia()});
+  transferButton.dataset.sharedMediaAction='true';transferButton.setAttribute('aria-haspopup','dialog');Surface.bind(transferButton,'g1');
+  // Top owns this explicit action; floating Keyboard frame is pointer-events:none.
+  const workButton=$live('.conversation>.panel-head>[data-go="crm"]');
+  if(workButton)workButton.before(transferButton);
  }
  const mediaOwnerReady=contact=>location.origin==='https://1sl2tp.github.io'&&!!scope?.approved&&!standaloneBills&&ThreadBillAutoPolicy.uuid(scope.accountId)&&ThreadBillAutoPolicy.uuid(contact?.conversationId);
  const mediaItemReady=item=>item.kind==='image'&&['image/png','image/jpeg'].includes(item.mime)&&item.blob instanceof Blob&&item.blob.size>0&&item.blob.size<=15728640&&Number.isInteger(item.width)&&Number.isInteger(item.height)&&item.width>0&&item.height>0&&item.width<=4096&&item.height<=4096&&item.width*item.height<=4000000;
