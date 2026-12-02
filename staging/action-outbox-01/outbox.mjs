@@ -17,21 +17,27 @@ async function prepare(s,c){
  const intentFingerprint=await hash(new TextEncoder().encode(JSON.stringify([c.contact,c.room,c.body,assets.map(a=>[a.sha256,a.width,a.height,a.mime,a.size])])));
  return {id:s.account+':'+c.key,account:s.account,fence:s.fence,key:c.key,contact:c.contact,room:c.room,body:c.body,assets,bytes,fingerprint,intentFingerprint,at:Date.now(),attempts:0,nextAt:0,state:'queued'};
 }
-export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,online=()=>navigator.onLine,now=Date.now}){
+export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,online=()=>navigator.onLine,now=Date.now,onInvalidated=()=>{}}){
  if(!scopeOK(scope)||![isAuthorized,send,verifyAck,classify,online,now].every(x=>typeof x==='function')||!navigator.locks?.request||!crypto.subtle)throw Error('outbox_unavailable');
- const identity=Object.freeze({...scope}),db=await open();let dead=false,flight=null,abort=null;
- const valid=()=>!dead&&isAuthorized(identity)===true;
+ const identity=Object.freeze({...scope}),db=await open(),revocationKey=NAME+':revoked:'+identity.account+':'+identity.fence;let dead=false,flight=null,abort=null;
+ const revoked=()=>{try{return localStorage.getItem(revocationKey)!==null}catch{return true}};
+ const valid=()=>!dead&&!revoked()&&isAuthorized(identity)===true;
+ const revokedRow=rows=>rows.some(r=>r.id===revocationKey);
+ const commandRow=r=>r.state!=='revoked-fence'&&r.state!=='acknowledged';
+ const onRevoke=e=>{if(e.key===revocationKey||e.key===null){if(revoked()||e.key===null){dead=true;abort?.abort();try{onInvalidated()}catch{}}}};
+ window.addEventListener('storage',onRevoke);
+ if(revoked()||await tx(db,false,revokedRow)){window.removeEventListener('storage',onRevoke);db.close();throw Error('outbox_revoked')}
  const requireValid=()=>{if(!valid())throw Error('outbox_scope')};
  const mine=r=>r.account===identity.account&&r.fence===identity.fence;
  const serial=fn=>navigator.locks.request(LOCK,{mode:'exclusive'},fn);
- const list=async()=>{requireValid();const rows=await tx(db,false,rows=>{requireValid();return rows.filter(r=>mine(r)&&r.state!=='acknowledged').sort((a,b)=>a.at-b.at)});const out=[];for(const r of rows){requireValid();const assets=[];for(const a of r.assets){if(!(a.buffer instanceof ArrayBuffer)||a.buffer.byteLength!==a.size||await hash(a.buffer)!==a.sha256)throw Error('outbox_corrupt');requireValid();const {buffer,...meta}=a;assets.push({...meta,blob:new Blob([buffer],{type:a.mime})});}out.push({...r,assets})}requireValid();return out};
+ const list=async()=>{requireValid();const rows=await tx(db,false,rows=>{requireValid();if(revokedRow(rows))throw Error('outbox_revoked');return rows.filter(r=>mine(r)&&['queued','held'].includes(r.state)).sort((a,b)=>a.at-b.at)});const out=[];for(const r of rows){requireValid();const assets=[];for(const a of r.assets){if(!(a.buffer instanceof ArrayBuffer)||a.buffer.byteLength!==a.size||await hash(a.buffer)!==a.sha256)throw Error('outbox_corrupt');requireValid();const {buffer,...meta}=a;assets.push({...meta,blob:new Blob([buffer],{type:a.mime})});}out.push({...r,assets})}requireValid();return out};
  async function enqueue(command){
   requireValid();const record=await prepare(identity,command);requireValid();
-  return serial(()=>tx(db,true,(rows,store)=>{requireValid();const old=rows.find(r=>r.id===record.id);
+  return serial(()=>tx(db,true,(rows,store)=>{requireValid();if(revokedRow(rows))throw Error('outbox_revoked');const old=rows.find(r=>r.id===record.id);
    if(old){if(!mine(old)||old.fingerprint!==record.fingerprint)throw Error('outbox_conflict');return old.key}
    // Existing ActionController admits one unconfirmed command per contact. Never bypass it.
-   if(rows.some(r=>r.state!=='acknowledged'&&r.account===identity.account&&r.contact===record.contact))throw Error('outbox_contact_pending');
-   if(rows.filter(r=>r.state!=='acknowledged').length>=MAX_ROWS||rows.reduce((n,r)=>n+(r.bytes||0),0)+record.bytes>MAX_BYTES)throw Error('outbox_full');
+   if(rows.some(r=>commandRow(r)&&r.account===identity.account&&r.contact===record.contact))throw Error('outbox_contact_pending');
+   if(rows.filter(commandRow).length>=MAX_ROWS||rows.reduce((n,r)=>n+(r.bytes||0),0)+record.bytes>MAX_BYTES)throw Error('outbox_full');
    store.add(record);return record.key;
   }));
  }
@@ -42,10 +48,10 @@ export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,o
   if(!Array.isArray(intent.assets))throw Error('outbox_input');
   const proposed=await prepare(identity,{...intent,key:'0v:'+crypto.randomUUID(),assets:intent.assets.map(a=>({...a,id:crypto.randomUUID()}))});
   return serial(()=>tx(db,true,(rows,store)=>{
-   requireValid();if(!stillValid())throw Error('outbox_scope');
-   const active=rows.filter(r=>r.state!=='acknowledged');
+   requireValid();if(revokedRow(rows)||!stillValid())throw Error('outbox_scope');
+   const active=rows.filter(commandRow);
    const old=active.find(r=>r.account===identity.account&&r.contact===proposed.contact);
-   if(old){if(!mine(old)||old.intentFingerprint!==proposed.intentFingerprint)throw Error('outbox_contact_pending');return {status:'existing',key:old.key,assetIds:old.assets.map(a=>a.id)}}
+   if(old){if(old.state==='uncertain'||!mine(old)||old.intentFingerprint!==proposed.intentFingerprint)throw Error('outbox_contact_pending');return {status:'existing',key:old.key,assetIds:old.assets.map(a=>a.id)}}
    const recent=rows.find(r=>r.state==='acknowledged'&&mine(r)&&r.intentFingerprint===proposed.intentFingerprint&&now()-r.ackAt<RECENT_MS);
    if(recent)return {status:'recent',key:recent.key,assetIds:recent.assetIds};
    for(const r of rows)if(r.state==='acknowledged'&&now()-r.ackAt>=RECENT_MS)store.delete(r.id);
@@ -59,15 +65,20 @@ export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,o
    const records=await list(),record=records.find(r=>r.state==='queued'&&r.nextAt<=now());if(!record)return 'idle';
    if(!valid()||!online())return 'interrupted';abort=new AbortController();
    // The adapter MUST call only the existing authorized writer; exact key/assets survive uncertainty.
-   let ack;try{ack=await send(record,abort.signal);requireValid();if(!await verifyAck(record,ack))throw Error('outbox_ack');requireValid();
-    await tx(db,true,(rows,store)=>{requireValid();const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');if(current.atomic)store.put({id:current.id,account:current.account,fence:current.fence,contact:current.contact,room:current.room,key:current.key,intentFingerprint:current.intentFingerprint,assetIds:current.assets.map(a=>a.id),ackAt:now(),bytes:0,state:'acknowledged'});else store.delete(record.id)});
+   let ack;try{
+    const current=await tx(db,true,(rows,store)=>{requireValid();if(revokedRow(rows))throw Error('outbox_revoked');const r=rows.find(x=>x.id===record.id);if(!r||!mine(r)||r.fingerprint!==record.fingerprint)throw Error('outbox_conflict');store.put({...r,attempted:true});return r});
+    requireValid();ack=current.receipt||await send(record,abort.signal);requireValid();
+    if(!current.receipt){if(!ack||!['text','media'].includes(ack.kind)||!uuid.test(ack.id)){if(current.atomic)throw Error('outbox_ack');}else await tx(db,true,(rows,store)=>{requireValid();if(revokedRow(rows))throw Error('outbox_revoked');const r=rows.find(x=>x.id===record.id);if(!r||!mine(r)||r.fingerprint!==record.fingerprint)throw Error('outbox_conflict');store.put({...r,receipt:{kind:ack.kind,id:ack.id}})})}
+    if(!await verifyAck(record,ack))throw Error('outbox_ack');requireValid();
+    await tx(db,true,(rows,store)=>{requireValid();if(revokedRow(rows))throw Error('outbox_revoked');const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');if(current.atomic)store.put({id:current.id,account:current.account,fence:current.fence,contact:current.contact,room:current.room,key:current.key,intentFingerprint:current.intentFingerprint,assetIds:current.assets.map(a=>a.id),ackAt:now(),bytes:0,state:'acknowledged'});else store.delete(record.id)});
     return 'acknowledged';
    }catch(e){if(!valid())return 'interrupted';
-    const transient=classify(e)==='transient';await tx(db,true,(rows,store)=>{requireValid();const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');const attempts=current.attempts+1;store.put({...current,attempts,state:transient&&attempts<MAX_ATTEMPTS?'queued':'held',nextAt:now()+Math.min(60000,1000*2**Math.min(attempts-1,6))})});return transient&&record.attempts+1<MAX_ATTEMPTS?'retry':'held';
+    const transient=classify(e)==='transient';await tx(db,true,(rows,store)=>{requireValid();if(revokedRow(rows))throw Error('outbox_revoked');const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');const attempts=current.attempts+1;store.put({...current,attempts,state:transient&&attempts<MAX_ATTEMPTS?'queued':'held',nextAt:now()+Math.min(60000,1000*2**Math.min(attempts-1,6))})});return transient&&record.attempts+1<MAX_ATTEMPTS?'retry':'held';
    }finally{abort=null}
   }).finally(()=>{flight=null});return flight;
  }
- async function revoke(){dead=true;abort?.abort();await serial(()=>tx(db,true,(rows,store)=>{for(const r of rows)if(r.account===identity.account)store.delete(r.id)}));db.close()}
- function close(){dead=true;abort?.abort();db.close()}
- return Object.freeze({enqueue,admit,list,wake,revoke,close,matchesAccount:account=>account===identity.account});
+ async function revoke(){dead=true;abort?.abort();try{localStorage.setItem(revocationKey,'1')}catch{}window.removeEventListener('storage',onRevoke);
+  try{await serial(()=>tx(db,true,(rows,store)=>{store.put({id:revocationKey,account:identity.account,fence:identity.fence,state:'revoked-fence',bytes:0});for(const r of rows)if(mine(r)&&commandRow(r)&&r.state!=='uncertain'){if(r.attempted)store.put({id:r.id,account:r.account,fence:r.fence,contact:r.contact,room:r.room,key:r.key,assetIds:r.assets.map(a=>a.id),receipt:r.receipt||null,state:'uncertain',bytes:0});else store.delete(r.id)}else if(mine(r)&&r.state==='acknowledged')store.delete(r.id)}))}finally{db.close()}}
+ function close(){dead=true;abort?.abort();window.removeEventListener('storage',onRevoke);db.close()}
+ return Object.freeze({enqueue,admit,list,wake,revoke,close,isActive:valid,matchesAccount:account=>account===identity.account});
 }

@@ -1,16 +1,16 @@
  // E2c isolated actual composer adapter; invoked only by generated fixture.
- let stageSession=null,stageOwner=null;const stageRecords=new Map(),stageUrls=new Map();
+ let stageSession=null,stageOwner=null,stageOutbox=null;const stageRecords=new Map(),stageUrls=new Map();
  function stageFence(token){try{const p=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));return p.aal==='aal2'&&ThreadBillAutoPolicy.uuid(p.session_id)?p.session_id:null}catch{return null}}
- function stageCurrent(owner){return scope===owner&&owner?.approved===true&&stageOwner===owner}
+ function stageCurrent(owner){return scope===owner&&owner?.approved===true&&stageOwner===owner&&(!stageOutbox||stageOutbox.isActive())}
  async function stageAuthorize(owner,record){
   if(!stageCurrent(owner))throw Error('outbox_scope');
   const {data,error}=await client.auth.getSession();
-  if(error||stageFence(data?.session?.access_token)!==owner.outboxFence||data?.session?.user?.id!==owner.accountId)throw Error('outbox_scope');
+  if(error||stageFence(data?.session?.access_token)!==owner.outboxFence||data?.session?.user?.id!==owner.outboxAuthUser)throw Error('outbox_scope');
   const auth=await LiveAuthAPI.inspect(client);if(auth.state!=='ready'||auth.accountId!==owner.accountId||!stageCurrent(owner))throw Error('outbox_scope');
   const result=await rpc('v0_admin_read',{p_kind:'directory'});if(result?.account_id!==owner.accountId||!stageCurrent(owner)||!result.contacts?.some(r=>r.id===record.contact&&r.conversation_id===record.room&&!r.deleted_at&&!r.locked_at)||!rows.some(r=>r.id===record.contact&&r.conversationId===record.room))throw Error('outbox_scope');
   const again=await client.auth.getSession();if(again.error||stageFence(again.data?.session?.access_token)!==owner.outboxFence||!stageCurrent(owner))throw Error('outbox_scope');
  }
- function stageMessages(row,snapshot){return [...stageRecords.values()].filter(r=>r.contact===row.id&&r.room===row.conversationId&&!snapshot.msgs.some(m=>m.mine&&m.clientId===r.key&&m.text===r.body&&(!r.assets.length||r.assets.every(a=>snapshot.assets.some(x=>x.message_id===m.id&&x.id===a.id&&x.content_hash===a.sha256))))).map(r=>LiveChatSnapshotPolicy.localMessage(r.key,r.body,r.at,r.state==='held'))}
+ function stageMessages(row,snapshot){return [...stageRecords.values()].filter(r=>r.contact===row.id&&r.room===row.conversationId&&!snapshot.msgs.some(m=>m.mine&&(m.clientId===r.key||m.id===r.receipt?.id||(r.assets.length&&r.assets.every(a=>snapshot.assets.some(x=>x.message_id===m.id&&x.id===a.id&&x.content_hash===a.sha256))))&&m.text===r.body&&(!r.assets.length||r.assets.every(a=>snapshot.assets.some(x=>x.message_id===m.id&&x.id===a.id&&x.content_hash===a.sha256))))).map(r=>LiveChatSnapshotPolicy.localMessage(r.key,r.body,r.at,r.state==='held'))}
  function stageMedia(id){return stageRecords.get(id)?.assets.map(a=>({id:a.id,kind:'image',width:a.width,height:a.height,src:stageUrls.get(a.id),alt:'Ảnh chờ gửi',lazy:false}))||[]}
  function stageProject(owner,records){
   if(!stageCurrent(owner))return;const keep=new Set();stageRecords.clear();for(const r of records){if(!rows.some(x=>x.id===r.contact&&x.conversationId===r.room))continue;stageRecords.set('pending:'+r.key,r);for(const a of r.assets){keep.add(a.id);if(!stageUrls.has(a.id))stageUrls.set(a.id,URL.createObjectURL(a.blob))}}
@@ -19,12 +19,12 @@
   for(const [id,url] of stageUrls)if(!keep.has(id)){if(document.querySelector('dialog[open] [data-media-viewer-stage]'))continue;URL.revokeObjectURL(url);stageUrls.delete(id)}
  }
  async function stageStop(revoke){
-  const s=stageSession;stageSession=null;stageOwner=null;stageRecords.clear();for(const url of stageUrls.values())URL.revokeObjectURL(url);stageUrls.clear();if(s)await s.stop({revoke});
+  const s=stageSession;stageSession=null;stageOwner=null;stageOutbox=null;stageRecords.clear();for(const url of stageUrls.values())URL.revokeObjectURL(url);stageUrls.clear();if(s)await s.stop({revoke});
  }
  async function stageStart(owner){
-  const {data,error}=await client.auth.getSession(),fence=stageFence(data?.session?.access_token);if(error||!fence||data?.session?.user?.id!==owner.accountId||scope!==owner)throw Error('outbox_scope');
-  owner.outboxFence=fence;stageOwner=owner;
-  const outbox=await StageOutbox.createOutbox({scope:{account:owner.accountId,fence},isAuthorized:()=>stageCurrent(owner),classify:e=>/outbox_scope|invalid_send_response|media_ack|media_ticket_paths|outbox_corrupt|permission|forbidden|unauthor/i.test(String(e?.message||e))?'permanent':'transient',send:async record=>{
+  const {data,error}=await client.auth.getSession(),fence=stageFence(data?.session?.access_token);if(error||!fence||!ThreadBillAutoPolicy.uuid(data?.session?.user?.id)||scope!==owner)throw Error('outbox_scope');
+  owner.outboxFence=fence;owner.outboxAuthUser=data.session.user.id;stageOwner=owner;
+  const outbox=await StageOutbox.createOutbox({scope:{account:owner.accountId,fence},isAuthorized:()=>scope===owner&&owner.approved===true&&stageOwner===owner,onInvalidated:()=>{if(scope===owner){void stageStop(false);clear();show('guest')}},classify:e=>/outbox_scope|invalid_send_response|media_ack|media_ticket_paths|outbox_corrupt|permission|forbidden|unauthor/i.test(String(e?.message||e))?'permanent':'transient',send:async record=>{
    await stageAuthorize(owner,record);const row=rows.find(r=>r.id===record.contact&&r.conversationId===record.room);
    if(!record.assets.length){
     const result=await rpc('v0_admin_send_text',{p_contact_id:record.contact,p_client_id:record.key,p_body:record.body});
@@ -43,13 +43,14 @@
   },verifyAck:async(record,ack)=>{
    // Do not delete payload until the existing owner receipt and authorized read agree.
    await stageAuthorize(owner,record);const result=await rpc('v0_admin_read',{p_kind:'thread',p_conversation_id:record.room});
-   if(result?.account_id!==owner.accountId||!result.messages?.some(m=>m.id===ack.id&&m.client_id===record.key&&m.sender_account_id===owner.accountId&&m.conversation_id===record.room&&m.body===record.body&&!m.deleted_at))return false;
+   if(result?.account_id!==owner.accountId||!result.messages?.some(m=>m.id===ack.id&&(m.client_id==null||m.client_id===record.key)&&m.sender_account_id===owner.accountId&&m.conversation_id===record.room&&m.body===record.body&&!m.deleted_at))return false;
+   if(record.assets.length){const media=await rpc('v0_admin_media',{p_conversation_id:record.room});if(media?.account_id!==owner.accountId||!record.assets.every((a,i)=>media.assets?.some(x=>x.message_id===ack.id&&x.id===a.id&&x.owner_account_id===owner.accountId&&x.conversation_id===record.room&&x.content_hash===a.sha256&&Number(x.size_bytes)===a.size&&x.mime_type===a.mime&&x.sort_index===i&&!x.deleted_at)))return false}
    const row=rows.find(r=>r.id===record.contact);
    if(selected===record.contact&&root.dataset.screen==='chat'){const n=choice,s=await fetchLiveSnapshot(row,owner,n);if(s&&stageCurrent(owner)&&choice===n)renderLiveSnapshot(s,row,owner,n,{preserve:true})}
    return stageCurrent(owner);
   }});
   if(!stageCurrent(owner)){outbox.close();return}
-  stageSession=StageOutbox.createOutboxSession({controller:ActionController,outbox,authorized:()=>stageCurrent(owner),project:records=>stageProject(owner,records),accepted:(_receipt,intent)=>{
+  stageOutbox=outbox;stageSession=StageOutbox.createOutboxSession({controller:ActionController,outbox,authorized:()=>stageCurrent(owner),project:records=>stageProject(owner,records),accepted:(_receipt,intent)=>{
    if(!intent.valid())return;
    for(const item of intent.items)DraftMedia.remove(intent.contact,item.key);
    draft.value='';drafts.delete(intent.contact);updateComposer();setSendStatus('');ScrollController.explicitLocalSend();draft.focus({preventScroll:true});

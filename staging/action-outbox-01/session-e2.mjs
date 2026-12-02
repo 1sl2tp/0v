@@ -2,7 +2,7 @@
 export function createOutboxSession({controller,outbox,authorized,online=()=>navigator.onLine,visible=()=>!document.hidden,project,accepted,error=()=>{},now=Date.now}){
  if(![authorized,online,visible,project,accepted,error,now].every(x=>typeof x==='function'))throw Error('outbox_session_adapter');
  let stopped=false,timer=null,flight=null;
- const valid=()=>!stopped&&authorized()===true;
+ const valid=()=>!stopped&&authorized()===true&&outbox.isActive();
  function cancelTimer(){if(timer!==null)clearTimeout(timer);timer=null}
  async function refresh(){if(!valid())return [];const rows=await outbox.list();if(valid())project(rows);return rows}
  function schedule(delay=0){if(!valid()||!online()||!visible())return;cancelTimer();timer=setTimeout(()=>{timer=null;void drain()},Math.max(0,delay))}

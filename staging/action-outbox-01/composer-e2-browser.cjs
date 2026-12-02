@@ -62,7 +62,7 @@ function authority({withFile=false}={}){
  let online=false,textCalls=0,textRow=null;const originalRPC=server.rpc;
  await p.exposeFunction('__fixtureRPC',async(n,a)=>{
   if(n==='v0_admin_send_text'){textCalls++;assert.equal(a.p_contact_id,contact);assert.equal(a.p_body,'Tin thử outbox');if(!textRow)textRow={id:'50000000-0000-4000-8000-000000000002',conversation_id:room,sender_account_id:admin,client_id:a.p_client_id,body:a.p_body,created_at:new Date().toISOString()};assert.equal(textRow.client_id,a.p_client_id);return {data:{account_id:admin,message_id:textRow.id,conversation_id:room}}}
-  const result=await originalRPC(n,a);if(n==='v0_admin_read'&&a.p_kind==='thread'&&textRow)result.data.messages.push(textRow);return result
+  const result=await originalRPC(n,a);if(n==='v0_admin_read'&&a.p_kind==='thread'){if(textRow)result.data.messages.push(textRow);result.data.messages=result.data.messages.map(({client_id,...row})=>row)}return result
  });
  await p.exposeFunction('__fixtureMedia',server.media);await p.exposeFunction('__fixtureInfo',key=>server.state.stored.has(key)?{data:{metadata:{eTag:'fixture-'+key}}}:{error:{statusCode:'404'}});await p.exposeFunction('__fixtureDownload',server.download);
  await p.addInitScript(()=>{window.fixtureOnline=false;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>window.fixtureOnline})});
