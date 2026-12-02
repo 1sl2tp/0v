@@ -1291,7 +1291,7 @@ const ActionController=(()=>{
 })();
 const MediaController={
  // C1 planner: deterministic, geometry-only. DOM projection remains separately gated.
- planConsecutiveImages(metrics,available,reference,gap=6){
+ planConsecutiveImages(metrics,available,reference,gap=6,stable=false){
  const round=x=>Math.round(x*100)/100,cap=Math.min(available,reference.width),floor=(cap-gap)/2;
  // Full-width live rows are alignment rails, not media padding. Never deduct their empty width from image budget.
  const lanes=[];
@@ -1300,6 +1300,14 @@ const MediaController={
   if(!b||b.rhythm!=='run'||a.party!==b.party||![a.ratio,b.ratio].every(x=>Number.isFinite(x)&&x>0)||(a.ratio>=1.5&&b.ratio>=1.5)){lanes.push(single);i++;continue}
   const span=cap-gap,verticalA=Math.max(0,a.rowHeight-a.mediaHeight),verticalB=Math.max(0,b.rowHeight-b.mediaHeight);
   if(span<=0){lanes.push(single);i++;continue}
+  if(stable){
+   // Two original message owners stay separate, but mixed orientation shares a
+   // square display frame instead of two uneven thumbnail heights.
+   const ratio=a.ratio===.75&&b.ratio===.75?.75:1,w=span/2,h=w/ratio;
+   if(w<=a.mediaWidth+.01&&w<=b.mediaWidth+.01&&Math.max(h+verticalA,h+verticalB)<a.rowHeight+b.rowHeight+gap){
+    lanes.push({ids:[a.id,b.id],mode:'stable-pair',ratios:[ratio,ratio],widths:[round(w),round(w)],heights:[round(h),round(h)],width:round(cap),height:round(Math.max(h+verticalA,h+verticalB)),minWidth:round(w)});i+=2;continue
+   }lanes.push(single);i++;continue
+  }
   const h=Math.min(span/(a.ratio+b.ratio),a.mediaWidth/a.ratio,b.mediaWidth/b.ratio),equalHeight=[h*a.ratio,h*b.ratio],equalWidth=[Math.min(span/2,a.mediaWidth),Math.min(span/2,b.mediaWidth)];
   // Require each thumbnail to meet the independent two-column width, without subtracting alignment whitespace.
   const candidates=[['equal-height',equalHeight],['equal-width',equalWidth]].map(([mode,widths])=>{const heights=[widths[0]/a.ratio,widths[1]/b.ratio];return {ids:[a.id,b.id],mode,widths:widths.map(round),heights:heights.map(round),width:round(widths[0]+widths[1]+gap),height:round(Math.max(heights[0]+verticalA,heights[1]+verticalB)),minWidth:round(Math.min(...widths))}}).filter(x=>x.minWidth>=floor-.01&&x.width<=available+.01&&x.height<a.rowHeight+b.rowHeight+gap-.01).sort((a,b)=>a.height-b.height);
@@ -1331,13 +1339,13 @@ const MediaController={
    if(run.length&&(d.messageRhythm!=='run'||run.at(-1).party!==d.contentParty)){flush()}
    const r=rect(row),g=rect(group),ratio=parseFloat(tile.style.getPropertyValue('--ratio'));
    if(!(r.height>0&&g.width>0&&g.height>0&&ratio>0)){flush();continue}
-   run.push({id:d.liveMessageId,party:d.contentParty,rhythm:d.messageRhythm,rowWidth:r.width,rowHeight:r.height,mediaWidth:g.width,mediaHeight:g.height,ratio,row,group});
+   run.push({id:d.liveMessageId,party:d.contentParty,rhythm:d.messageRhythm,rowWidth:r.width,rowHeight:r.height,mediaWidth:g.width,mediaHeight:g.height,ratio,row,group,tile});
   }flush();let pairs=0;
   try{for(const metrics of runs){
-   const plan=this.planConsecutiveImages(metrics,available,{width:cap},gap),byId=new Map(metrics.map(m=>[m.id,m]));
+   const plan=this.planConsecutiveImages(metrics,available,{width:cap},gap,true),byId=new Map(metrics.map(m=>[m.id,m]));
    for(const lane of plan.lanes.filter(l=>l.ids.length===2)){
     const pair=lane.ids.map(id=>byId.get(id)),party=pair[0].party;
-    pair.forEach(({row,group},i)=>{const w=lane.widths[i];set(row,'box-sizing','border-box');set(row,'width',w+'px');set(row,'max-width',w+'px');set(row,'min-width','0px');set(row,'align-self',party==='A'?'flex-start':'flex-end');set(row,'margin-left',party==='A'&&i===1?(lane.widths[0]+gap)+'px':'0px');set(row,'margin-right',party==='B'&&i===0?(lane.widths[1]+gap)+'px':'0px');set(group,'width',w+'px');set(group,'max-width',w+'px')});
+    pair.forEach(({row,group,tile},i)=>{const w=lane.widths[i];if(lane.ratios)set(tile,'--ratio',String(lane.ratios[i]));set(row,'box-sizing','border-box');set(row,'width',w+'px');set(row,'max-width',w+'px');set(row,'min-width','0px');set(row,'align-self',party==='A'?'flex-start':'flex-end');set(row,'margin-left',party==='A'&&i===1?(lane.widths[0]+gap)+'px':'0px');set(row,'margin-right',party==='B'&&i===0?(lane.widths[1]+gap)+'px':'0px');set(group,'width',w+'px');set(group,'max-width',w+'px')});
     const height=Math.max(...pair.map(m=>rect(m.row).height));for(const m of pair)set(m.row,'min-height',height+'px');
     const second=pair[1].row,margin=parseFloat(getComputedStyle(second).marginTop)||0;set(second,'margin-top',(margin+rect(pair[0].row).top-rect(second).top)+'px');pairs++;
    }
