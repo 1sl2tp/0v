@@ -3,9 +3,6 @@ on:
   pull_request:
     branches: [main]
     paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-e1.yml']
-  push:
-    branches: ['prep/action-outbox-v13311']
-    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-e1.yml']
 permissions:
   contents: read
 jobs:

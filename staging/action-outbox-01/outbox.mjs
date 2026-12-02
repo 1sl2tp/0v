@@ -1,5 +1,5 @@
 // ACTION-OUTBOX-01 E1 candidate. Isolated adapter; no production transport or credentials.
-const NAME='0v-action-outbox-e1',STORE='commands',LOCK=NAME+':owner';
+const NAME='0v-action-outbox-e1',STORE='commands',LOCK=NAME+':store',DRAIN=NAME+':drain';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_BYTES=64*1024*1024,MAX_ROWS=16,MAX_ATTEMPTS=8;
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -36,7 +36,7 @@ export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,o
  }
  function wake(){
   requireValid();if(!online())return Promise.resolve('offline');if(flight)return flight;
-  flight=serial(async()=>{requireValid();if(!online())return 'offline';
+  flight=navigator.locks.request(DRAIN,{mode:'exclusive'},async()=>{requireValid();if(!online())return 'offline';
    const records=await list(),record=records.find(r=>r.state==='queued'&&r.nextAt<=now());if(!record)return 'idle';
    if(!valid()||!online())return 'interrupted';abort=new AbortController();
    // The adapter MUST call only the existing authorized writer; exact key/assets survive uncertainty.
@@ -44,7 +44,7 @@ export async function createOutbox({scope,isAuthorized,send,verifyAck,classify,o
     await tx(db,true,(rows,store)=>{requireValid();const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');store.delete(record.id)});
     return 'acknowledged';
    }catch(e){if(!valid())return 'interrupted';
-    const transient=classify(e)==='transient';await tx(db,true,(rows,store)=>{requireValid();const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');const attempts=current.attempts+1;store.put({...current,attempts,state:transient&&attempts<MAX_ATTEMPTS?'queued':'held',nextAt:now()+Math.min(60000,1000*2**Math.min(attempts-1,6))})});return transient?'retry':'held';
+    const transient=classify(e)==='transient';await tx(db,true,(rows,store)=>{requireValid();const current=rows.find(r=>r.id===record.id);if(!current||!mine(current)||current.fingerprint!==record.fingerprint)throw Error('outbox_conflict');const attempts=current.attempts+1;store.put({...current,attempts,state:transient&&attempts<MAX_ATTEMPTS?'queued':'held',nextAt:now()+Math.min(60000,1000*2**Math.min(attempts-1,6))})});return transient&&record.attempts+1<MAX_ATTEMPTS?'retry':'held';
    }finally{abort=null}
   }).finally(()=>{flight=null});return flight;
  }
