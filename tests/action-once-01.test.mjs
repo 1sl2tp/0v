@@ -135,3 +135,23 @@ test('E3a shared-intent rejects foreign room and malformed owner ACK; retry pres
  const id=f.issue('A',target,'text','x');await assert.rejects(f.submit('A',id,'x'),/invalid ACK/);
  invalid=false;assert.equal((await f.submit('A',id,'x')).status,'committed');assert.deepEqual(calls,[id,id]);
 });
+
+test('MEDIA-RECOVERY-01: positive readback releases legacy media only with exact ordered canonical IDs and owner scope; no writer',async()=>{
+ const f=journalFixture(),account='11111111-1111-4111-8111-111111111111',room='22222222-2222-4222-8222-222222222222',mid='33333333-3333-4333-8333-333333333333',contact='contact',body='caption',images=[{sha256:'a'.repeat(64),size:10,mime:'image/png',width:10,height:10},{sha256:'b'.repeat(64),size:12,mime:'image/jpeg',width:20,height:10}],p={...command({account,contact,body}),room,images};
+ let admitted;await assert.rejects(ActionController.runMedia(p,async c=>{admitted=c;throw Error('lost ACK')},f.env));
+ const m={id:mid,sender_account_id:account,conversation_id:room,body},assets=admitted.assetIds.map((id,i)=>({id,message_id:mid,kind:'image',sort_index:i,storage_key:account+'/'+room+'/'+id}));
+ let readCalls=0;const recover=(messages=[m],parts=assets,valid=()=>true)=>ActionController.reconcileLegacy({account,contact,room,valid,read:async media=>{assert(media);readCalls++;return {thread:{account_id:account,messages},media:{account_id:account,assets:parts}}}},f.env);
+ for(const [messages,parts] of [[[],assets],[[{...m,sender_account_id:'foreign'}],assets],[[{...m,conversation_id:'other'}],assets],[[{...m,client_id:'wrong'}],assets],[[m],assets.slice(0,1)],[[m],assets.map(a=>({...a,sort_index:1-a.sort_index}))],[[m],assets.map(a=>({...a,storage_key:'foreign'}))]])assert.equal((await recover(messages,parts)).status,'held');
+ assert.equal(await ActionController.runText(command({account,contact,body:'new'}),()=>assert.fail('unknown media bypassed'),f.env),'conflict');
+ assert.equal((await recover()).status,'confirmed');
+ assert.equal(await ActionController.pendingKind(account,contact,f.env),null);
+ let newCalls=0;assert.equal(await ActionController.runText(command({account,contact,body:'new'}),async(c,ack)=>{newCalls++;assert.notEqual(c.key,admitted.key);await ack()},f.env),'executed');assert.equal(newCalls,1);assert.equal(readCalls,8);
+});
+test('MEDIA-RECOVERY-01: text requires exact client_id and matching salted payload; absent proof cannot unlock',async()=>{
+ const f=journalFixture(),account='11111111-1111-4111-8111-111111111111',room='22222222-2222-4222-8222-222222222222',mid='33333333-3333-4333-8333-333333333333',contact='contact',body='old body';let old;
+ await assert.rejects(ActionController.runText(command({account,contact,body}),async c=>{old=c;throw Error('lost ACK')},f.env));
+ const m={id:mid,sender_account_id:account,conversation_id:room,body};
+ const recover=message=>ActionController.reconcileLegacy({account,contact,room,valid:()=>true,read:async isMedia=>{assert.equal(isMedia,false);return {thread:{account_id:account,messages:[message]}}}},f.env);
+ assert.equal((await recover(m)).status,'held');assert.equal((await recover({...m,client_id:old.key,body:'changed'})).status,'held');
+ assert.equal((await recover({...m,client_id:old.key})).status,'confirmed');
+});
