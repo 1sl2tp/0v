@@ -110,7 +110,12 @@ function authority({withFile=false}={}){
  await q.waitForFunction(()=>document.querySelector('#draft').value===''&&!!document.querySelector('[data-outbox-state]'));const firstKey=await q.locator('[data-outbox-state]').getAttribute('data-live-message-id');assert.equal(firstCalls,0);
  await q.reload();await q.waitForFunction(()=>!!document.querySelector('[data-outbox-state]'));assert.equal(await q.locator('[data-outbox-state]').getAttribute('data-live-message-id'),firstKey);
  await q.locator('#draft').fill('Bản nháp mới sau tin đầu tiên');await q.evaluate(()=>{fixtureOnline=true;window.dispatchEvent(new Event('online'))});
- await q.waitForFunction(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('0v-action-outbox-e1',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});const rows=await new Promise((resolve,reject)=>{const r=db.transaction('commands').objectStore('commands').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();return rows.some(r=>r.room===null&&r.receipt?.room&&r.attempts>=1)},null,{timeout:20000});
+ // waitForFunction's page-side polling expects a synchronous predicate; a Promise
+ // can be truthy before the async IDB read completes. Poll the resolved boolean.
+ const receiptReady=async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('0v-action-outbox-e1',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});const rows=await new Promise((resolve,reject)=>{const r=db.transaction('commands').objectStore('commands').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();return rows.some(r=>r.room===null&&r.receipt?.room&&r.attempts>=1)};
+ const receiptDeadline=Date.now()+20000;let receiptObserved=false;
+ while(Date.now()<receiptDeadline){if(await q.evaluate(receiptReady)){receiptObserved=true;break}await new Promise(r=>setTimeout(r,50))}
+ assert.equal(receiptObserved,true,'durable first-contact receipt not observed');
  assert.equal(firstCalls,1);assert(firstReadFails>=1);assert.equal(firstRow.client_id,firstKey.slice(8));holdFirstRead=false;
  await q.waitForFunction(({id,room})=>document.querySelector('#messages')?.dataset.liveRoom===room&&document.querySelectorAll('[data-live-message-id="'+id+'"]').length===1&&!document.querySelector('[data-outbox-state]'),{id:firstMessage,room:firstRoom},{timeout:20000});
  assert.equal(firstCalls,1);assert.equal(await q.locator('#draft').inputValue(),'Bản nháp mới sau tin đầu tiên');
