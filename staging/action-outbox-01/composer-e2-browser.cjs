@@ -3,7 +3,7 @@ const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict
 
 const html=require('./composer-e2.cjs')();
 const origin='https://1sl2tp.github.io/0v/',admin='00000000-0000-4000-8000-000000000001',contact='00000000-0000-4000-8000-000000000002',room='30000000-0000-4000-8000-000000000001',seed='40000000-0000-4000-8000-000000000001',message='50000000-0000-4000-8000-000000000001';
-const name='Khách media mẫu',caption='Caption kiểm thử phục hồi ảnh';
+const name='Khách media mẫu',caption='Caption kiểm thử phục hồi ảnh',firstContact='00000000-0000-4000-8000-000000000003',firstRoom='30000000-0000-4000-8000-000000000002',firstMessage='50000000-0000-4000-8000-000000000003',firstName='Khách chưa có hội thoại',firstBody='Tin đầu tiên cho khách mới';
 const sdk='('+function(c){
  const {admin,room}=c;const callbacks=[];
  window.fixtureWake=()=>{callbacks.forEach(cb=>cb({eventType:'INSERT',new:{conversation_id:room}}));return callbacks.length};
@@ -59,10 +59,13 @@ function authority({withFile=false}={}){
  try{
  const context=await browser.newContext({viewport:{width:390,height:844},offline:false}),p=await context.newPage();
  // Fake signed-in session and existing owner endpoints; block every actual external request.
- let online=false,textCalls=0,textRow=null;const originalRPC=server.rpc;
+ let online=false,textCalls=0,textRow=null,firstCalls=0,firstRow=null,firstReadFails=0,holdFirstRead=true;const originalRPC=server.rpc;
  await p.exposeFunction('__fixtureRPC',async(n,a)=>{
+  if(n==='v0_admin_send_text'&&a.p_contact_id===firstContact){firstCalls++;assert.equal(a.p_body,firstBody);if(!firstRow)firstRow={id:firstMessage,conversation_id:firstRoom,sender_account_id:admin,client_id:a.p_client_id,body:a.p_body,created_at:new Date().toISOString()};assert.equal(firstRow.client_id,a.p_client_id);return {data:{account_id:admin,message_id:firstMessage,conversation_id:firstRoom}}}
+  if(n==='v0_admin_read'&&a.p_kind==='thread'&&a.p_conversation_id===firstRoom){if(holdFirstRead){firstReadFails++;return {data:{account_id:admin,messages:[]}}}const {client_id,...row}=firstRow;return {data:{account_id:admin,messages:[row]}}}
+  if(n==='v0_admin_media'&&a.p_conversation_id===firstRoom)return {data:{account_id:admin,assets:[]}};
   if(n==='v0_admin_send_text'){textCalls++;assert.equal(a.p_contact_id,contact);assert.equal(a.p_body,'Tin thử outbox');if(!textRow)textRow={id:'50000000-0000-4000-8000-000000000002',conversation_id:room,sender_account_id:admin,client_id:a.p_client_id,body:a.p_body,created_at:new Date().toISOString()};assert.equal(textRow.client_id,a.p_client_id);return {data:{account_id:admin,message_id:textRow.id,conversation_id:room}}}
-  const result=await originalRPC(n,a);if(n==='v0_admin_read'&&a.p_kind==='thread'){if(textRow)result.data.messages.push(textRow);result.data.messages=result.data.messages.map(({client_id,...row})=>row)}if(n==='v0_admin_media')result.data.assets=result.data.assets.map(({id,message_id,kind,mime_type,storage_key,width_px,height_px,sort_index})=>({id,message_id,kind,mime_type,storage_key,width_px,height_px,sort_index}));return result
+  const result=await originalRPC(n,a);if(n==='v0_admin_read'&&a.p_kind==='directory')result.data.contacts.push({id:firstContact,display_name:firstName,conversation_id:firstRow?firstRoom:null,contact_group:'other',preview_text:firstRow?firstBody:'',latest_at:firstRow?.created_at||null});if(n==='v0_admin_read'&&a.p_kind==='thread'){if(textRow)result.data.messages.push(textRow);result.data.messages=result.data.messages.map(({client_id,...row})=>row)}if(n==='v0_admin_media')result.data.assets=result.data.assets.map(({id,message_id,kind,mime_type,storage_key,width_px,height_px,sort_index})=>({id,message_id,kind,mime_type,storage_key,width_px,height_px,sort_index}));return result
  });
  await p.exposeFunction('__fixtureMedia',server.media);await p.exposeFunction('__fixtureInfo',key=>server.state.stored.has(key)?{data:{metadata:{eTag:'fixture-'+key}}}:{error:{statusCode:'404'}});await p.exposeFunction('__fixtureDownload',server.download);
  await p.addInitScript(()=>{window.fixtureOnline=false;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>window.fixtureOnline})});
@@ -85,5 +88,33 @@ function authority({withFile=false}={}){
  await p.evaluate(()=>{fixtureOnline=false});await draft.fill('Tin thử outbox');await send.click();await p.waitForFunction(()=>document.querySelector('#draft').value===''&&!!document.querySelector('[data-outbox-state]'));assert.equal(textCalls,0);
  await p.evaluate(()=>{fixtureOnline=true;window.dispatchEvent(new Event('online'))});await p.waitForFunction(()=>document.querySelector('[data-live-message-id="50000000-0000-4000-8000-000000000002"]')&&!document.querySelector('[data-outbox-state]'),null,{timeout:20000});assert.equal(textCalls,1);
  console.log('ACTION-OUTBOX E2c actual composer '+engine.name()+' PASS: real picker, offline projection, F5 same pending ID, original owner lost ACK recovery, new draft preserved, text immediate; intercepted authority only');
+
+ // Use a new page with an independent view but the same browser storage to exercise
+ // no-room navigation, offline durable admission and reload before server creates room.
+ const q=await context.newPage();
+ await q.exposeFunction('__fixtureRPC',async(n,a)=>{
+  if(n==='v0_admin_send_text'){assert.equal(a.p_contact_id,firstContact);assert.equal(a.p_body,firstBody);firstCalls++;if(!firstRow)firstRow={id:firstMessage,conversation_id:firstRoom,sender_account_id:admin,client_id:a.p_client_id,body:a.p_body,created_at:new Date().toISOString()};assert.equal(a.p_client_id,firstRow.client_id);return {data:{account_id:admin,message_id:firstMessage,conversation_id:firstRoom}}}
+  if(n==='v0_admin_read'&&a.p_kind==='thread'&&a.p_conversation_id===firstRoom){if(holdFirstRead){firstReadFails++;return {data:{account_id:admin,messages:[]}}}const {client_id,...row}=firstRow;return {data:{account_id:admin,messages:[row]}}}
+  if(n==='v0_admin_media'&&a.p_conversation_id===firstRoom)return {data:{account_id:admin,assets:[]}};
+  const r=await originalRPC(n,a);if(n==='v0_admin_read'&&a.p_kind==='directory')r.data.contacts.push({id:firstContact,display_name:firstName,conversation_id:firstRow?firstRoom:null,contact_group:'other',preview_text:firstRow?firstBody:'',latest_at:firstRow?.created_at||null});return r
+ });
+ await q.exposeFunction('__fixtureMedia',()=>{throw Error('unexpected media writer')});await q.exposeFunction('__fixtureInfo',key=>({data:{metadata:{eTag:'fixture-'+key}}}));await q.exposeFunction('__fixtureDownload',server.download);
+ await q.addInitScript(()=>{window.fixtureOnline=false;Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>window.fixtureOnline})});
+ await q.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
+ await q.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
+ await q.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
+ await p.close();
+ await q.goto(origin+'?live=1');await q.locator('#contacts').getByText(firstName,{exact:true}).click();
+ await q.waitForFunction(()=>document.querySelector('#app')?.dataset.screen==='chat'&&document.querySelector('#messages')?.dataset.liveRoom===''&&!document.querySelector('#composer')?.inert);
+ await q.locator('#draft').fill(firstBody);await q.getByRole('button',{name:'Gửi tin nhắn',exact:true}).click();
+ await q.waitForFunction(()=>document.querySelector('#draft').value===''&&!!document.querySelector('[data-outbox-state]'));const firstKey=await q.locator('[data-outbox-state]').getAttribute('data-live-message-id');assert.equal(firstCalls,0);
+ await q.reload();await q.waitForFunction(()=>!!document.querySelector('[data-outbox-state]'));assert.equal(await q.locator('[data-outbox-state]').getAttribute('data-live-message-id'),firstKey);
+ await q.locator('#draft').fill('Bản nháp mới sau tin đầu tiên');await q.evaluate(()=>{fixtureOnline=true;window.dispatchEvent(new Event('online'))});
+ await q.waitForFunction(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('0v-action-outbox-e1',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});const rows=await new Promise((resolve,reject)=>{const r=db.transaction('commands').objectStore('commands').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();return rows.some(r=>r.room===null&&r.receipt?.room&&r.attempts>=1)},null,{timeout:20000});
+ assert.equal(firstCalls,1);assert(firstReadFails>=1);assert.equal(firstRow.client_id,firstKey.slice(8));holdFirstRead=false;
+ await q.waitForFunction(({id,room})=>document.querySelector('#messages')?.dataset.liveRoom===room&&document.querySelectorAll('[data-live-message-id="'+id+'"]').length===1&&!document.querySelector('[data-outbox-state]'),{id:firstMessage,room:firstRoom},{timeout:20000});
+ assert.equal(firstCalls,1);assert.equal(await q.locator('#draft').inputValue(),'Bản nháp mới sau tin đầu tiên');
+ console.log('ACTION-OUTBOX E3g actual first-contact composer '+engine.name()+' PASS: offline, F5 same ID, server room, failed readback retries without writer, newer draft preserved');
+ await q.close();
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});
