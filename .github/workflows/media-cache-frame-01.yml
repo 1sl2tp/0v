@@ -1,0 +1,20 @@
+name: MEDIA-CACHE-FRAME-01 stable album and cache
+on:
+  pull_request:
+    branches: [main]
+    paths: ['index.html','tests/media-cache-frame-browser.cjs','tests/media-cache-frame-live-browser.cjs','tests/media-c1-delta-browser.cjs','.github/workflows/media-cache-frame-01.yml']
+permissions:
+  contents: read
+jobs:
+  frame:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps chromium webkit
+      - run: node tests/media-cache-frame-browser.cjs
+      - run: node tests/media-cache-frame-live-browser.cjs
