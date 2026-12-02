@@ -14,8 +14,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
+      - name: Record engine and host versions (same install command as API)
+        run: |
+          node -p "require('playwright/package.json').version"
+          node -e "const {webkit}=require('playwright'); console.log(webkit.executablePath())"
+          lscpu | grep -E 'CPU\(s\)|Model name' || true
       - name: Apply candidate to disposable checkout only
         run: node staging/action-outbox-01/popup-glass-candidate.cjs
       - name: Original unmodified WebKit audit at four widths

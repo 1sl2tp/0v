@@ -5,9 +5,7 @@ const once=(a,b)=>{assert.equal(html.split(a).length,2,'source anchor '+a);html=
 // Native dialog remains focus/modal owner. Set its viewport while detached,
 // so showModal performs only one attached layout; viewport events maintain geometry.
 once('document.body.append(d);this.layout(true);d.showModal();this.layout();','this.layout(true);document.body.append(d);d.showModal();');
-// Keep the same gradient, border, shadow controls and geometry. Limit paint invalidation
-// to the dialog rather than the full live chat; native backdrop remains unchanged.
-once('/* MOBILE-MESSAGE-ACTIONS-01: no change to text selection, touch-action, scroll or message geometry. */',
-'@media(max-width:767px){html[data-floating="1"] dialog[data-popup-parent][data-popup-kind="standard"][data-glass=g2]{contain:paint;isolation:isolate;background-color:var(--paper)}}\n/* MOBILE-MESSAGE-ACTIONS-01: no change to text selection, touch-action, scroll or message geometry. */');
+// E3b containment was not accepted. Keep existing CSS, gradient, backdrop and focus.
+// Isolate detached-layout change alone; do not change original audit or thresholds.
 fs.writeFileSync('index.html',html);
-console.log('GLASS-05 E3 staging parent optimization; original audit and thresholds unchanged');
+console.log('GLASS-05 E3c detached-layout only; original audit and thresholds unchanged');
