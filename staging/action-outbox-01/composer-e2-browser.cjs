@@ -109,7 +109,14 @@ function authority({withFile=false}={}){
  await q.locator('#draft').fill(firstBody);await q.getByRole('button',{name:'Gửi tin nhắn',exact:true}).click();
  await q.waitForFunction(()=>document.querySelector('#draft').value===''&&!!document.querySelector('[data-outbox-state]'));const firstKey=await q.locator('[data-outbox-state]').getAttribute('data-live-message-id');assert.equal(firstCalls,0);
  await q.reload();await q.waitForFunction(()=>!!document.querySelector('[data-outbox-state]'));assert.equal(await q.locator('[data-outbox-state]').getAttribute('data-live-message-id'),firstKey);
- await q.locator('#draft').fill('Bản nháp mới sau tin đầu tiên');await q.evaluate(()=>{fixtureOnline=true;window.dispatchEvent(new Event('online'))});
+ // A restored outbox bubble can paint before Main.finishNavigation unlocks the composer.
+ // Use the same interactive readiness gate as the initial no-room open; prove input
+ // was accepted before permitting the owner ACK, without relaxing the final assertion.
+ await q.waitForFunction(()=>{const app=document.querySelector('#app'),form=document.querySelector('#composer');return app?.dataset.screen==='chat'&&!app.hidden&&document.querySelector('#messages')?.dataset.liveRoom===''&&form&&!form.inert&&!form.hidden});
+ await q.locator('#draft').fill('Bản nháp mới sau tin đầu tiên');
+ assert.equal(await q.locator('#draft').inputValue(),'Bản nháp mới sau tin đầu tiên','new draft not accepted before first-contact ACK');
+ assert.equal(firstCalls,0,'owner called while offline');
+ await q.evaluate(()=>{fixtureOnline=true;window.dispatchEvent(new Event('online'))});
  // waitForFunction's page-side polling expects a synchronous predicate; a Promise
  // can be truthy before the async IDB read completes. Poll the resolved boolean.
  const receiptReady=async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('0v-action-outbox-e1',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});const rows=await new Promise((resolve,reject)=>{const r=db.transaction('commands').objectStore('commands').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();return rows.some(r=>r.room===null&&r.receipt?.room&&r.attempts>=1)};
