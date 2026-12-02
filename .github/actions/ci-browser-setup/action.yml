@@ -1,0 +1,33 @@
+name: CI-FAST exact Playwright setup
+description: Reuse package and browser archives; install required system dependencies on every runner.
+inputs:
+  playwright-version:
+    description: Exact previously tested Playwright version
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - uses: actions/cache@v4
+      id: browser-cache
+      with:
+        path: |
+          ~/.npm
+          ~/.cache/ms-playwright
+        key: ci-fast-v1-ubuntu24-${{ runner.os }}-${{ runner.arch }}-pw-${{ inputs.playwright-version }}
+    - name: Install exact Playwright and required browser dependencies
+      shell: bash
+      env:
+        PW_VERSION: ${{ inputs.playwright-version }}
+        CACHE_HIT: ${{ steps.browser-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        case "$PW_VERSION" in 1.65.2|1.56.1) ;; *) echo "Unreviewed Playwright version"; exit 1;; esac
+        start=$SECONDS
+        npm install --no-save --no-package-lock --prefer-offline "playwright@$PW_VERSION"
+        test "$(node -p "require('playwright/package.json').version")" = "$PW_VERSION"
+        # Always verify/install OS dependencies. Playwright reuses matching cached browser revisions.
+        npx playwright install --with-deps chromium webkit
+        printf 'CI_FAST_SETUP version=%s cache_hit=%s seconds=%s\n' "$PW_VERSION" "${CACHE_HIT:-false}" "$((SECONDS-start))"

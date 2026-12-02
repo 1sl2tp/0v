@@ -1,7 +1,20 @@
 name: Publish verified 0v release
 on:
   workflow_run:
-    workflows: ['API application check']
+    workflows:
+      - 'API application check'
+      - 'Bank database fixture'
+      - 'CACHE-LIFECYCLE-01 delta policy candidate'
+      - 'Focused bill evidence cache'
+      - 'SCROLL-01 S6 single tail writer'
+      - 'MEDIA-CACHE-FRAME-01 stable album and cache'
+      - 'MEDIA-SEND-01 private fixture'
+      - 'ACTION-OUTBOX-01 isolated real Auth AAL2'
+      - 'ACTION-OUTBOX-01 isolated durable admission E1'
+      - 'GLASS-05 isolated PopupController paint candidate'
+      - 'Bill audit synthetic fixture'
+      - 'MEDIA-DRAFT-FIT-01 targeted native photo'
+      - 'SNAPSHOT-01 durable cache and prior Pages proof'
     types: [completed]
 permissions:
   contents: write
@@ -13,20 +26,24 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == '1sl2tp/0v' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    if: github.repository == '1sl2tp/0v' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request' && startsWith(github.event.workflow_run.head_branch, 'review/v')
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
       mode: ${{ steps.release.outputs.mode }}
       merge_sha: ${{ steps.release.outputs.merge_sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Verify exact trusted PR, merge and route Pages publication
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python - <<'PY'
-          import os,json,urllib.request,urllib.parse,base64,re,sys,time
+          import os,json,urllib.request,urllib.parse,base64,re,sys,time,runpy,hashlib
           repo='1sl2tp/0v'
           owner='1sl2tp'
           def api(path,method='GET',data=None):
@@ -44,7 +61,10 @@ jobs:
               if not isinstance(v,str) or not re.fullmatch(r'v\d{1,6}\.\d{1,6}',v): raise ValueError('Invalid release version')
               return tuple(map(int,v[1:].split('.')))
           run=json.load(open(os.environ['GITHUB_EVENT_PATH']))['workflow_run']
-          if run.get('workflow_id')!=429232143 or run.get('head_repository',{}).get('full_name')!=repo: skip('wrong workflow or repository')
+          gate=runpy.run_path('tools/ci-fast-release-gate.py')
+          items,required=gate['inventory'](api('/actions/workflows?per_page=100'))
+          origin=items.get(run.get('path'))
+          if not origin or origin.get('id')!=run.get('workflow_id') or origin.get('name')!=run.get('name') or run.get('head_repository',{}).get('full_name')!=repo: skip('wrong workflow or repository')
           head=run.get('head_sha','')
           refs=run.get('pull_requests') or []
           if len(refs)!=1: skip('CI did not identify exactly one PR')
@@ -55,6 +75,13 @@ jobs:
           if pr['head']['sha']!=head or checked.get('head',{}).get('sha')!=head: skip('head changed since CI')
           main=api('/git/ref/heads/main')['object']['sha']
           if checked.get('base',{}).get('sha')!=main: skip('main changed since CI; rebase/retest')
+          # All required workflows, plus any other observed associated checks, must pass.
+          try:
+              selected=gate['exact_runs'](api('/actions/runs?event=pull_request&head_sha='+head+'&per_page=100'),items,required,repo=repo,head=head,branch=pr['head']['ref'],number=pr['number'],base=main)
+          except ValueError as exc:
+              print('No auto-publish; exact gates not ready:',exc)
+              sys.exit(0)
+          print('EXACT CI',len(selected),'/',len(selected),sorted(selected))
           current=version(main)
           candidate=version(head)
           v=candidate.get('version')
@@ -63,7 +90,7 @@ jobs:
           if candidate.get('entry')!='index.html' or candidate.get('snapshot')!='release-'+v+'.html': skip('bad release paths')
           index=contents('index.html',head); snapshot=contents(candidate['snapshot'],head)
           if index['sha']!=snapshot['sha'] or index['sha']!=candidate.get('gitBlobSha'): skip('snapshot/blob mismatch')
-          allowed={'index.html','version.json','RULES.md','AGENTS.md','CHANGE-CHECK.md','audit-design.cjs','audit-api-browser.cjs',candidate['snapshot']}
+          allowed={'index.html','bill.html','version.json','RULES.md','AGENTS.md','CHANGE-CHECK.md','audit-design.cjs','audit-api-browser.cjs',candidate['snapshot']}
           if pr.get('changed_files',0)>100: skip('too many changed files')
           files=api('/pulls/'+str(pr['number'])+'/files?per_page=100')
           if len(files)!=pr.get('changed_files') or any(x['filename'] not in allowed and not re.fullmatch(r'references/[A-Za-z0-9_-]+\.md',x['filename']) for x in files): skip('outside release file scope; manual review')
@@ -72,9 +99,16 @@ jobs:
           # Resolve the configured Pages source before mutating main; unknown mode fails closed.
           mode=api('/pages').get('build_type')
           if mode not in ('legacy','workflow'): skip('unknown Pages build_type')
-          if mode=='workflow':
-              if candidate.get('billEntry')!='bill.html' or contents('bill.html',head)['sha']!=index['sha']: skip('bill entry/blob mismatch')
+          if candidate.get('billEntry')!='bill.html' or contents('bill.html',head)['sha']!=index['sha']: skip('bill entry/blob mismatch')
           if api('/git/ref/heads/main')['object']['sha']!=main: skip('main moved while checking Pages source')
+          # Recheck live PR and exact CI immediately before the only merge mutation.
+          latest_pr=api('/pulls/'+str(pr['number']))
+          if latest_pr['state']!='open' or latest_pr['draft'] or latest_pr['head']['sha']!=head or latest_pr['base']['sha']!=main: skip('PR changed during validation')
+          try:
+              gate['exact_runs'](api('/actions/runs?event=pull_request&head_sha='+head+'&per_page=100'),items,required,repo=repo,head=head,branch=pr['head']['ref'],number=pr['number'],base=main)
+          except ValueError as exc:
+              print('No auto-publish; final CI changed:',exc);sys.exit(0)
+          if api('/git/ref/heads/main')['object']['sha']!=main: skip('main moved before merge')
           merged=api('/pulls/'+str(pr['number'])+'/merge','PUT',{'sha':head,'merge_method':'merge'})
           if not merged.get('merged'): raise RuntimeError('Merge rejected')
           print('Merged verified release',v,merged.get('sha'))
@@ -101,7 +135,8 @@ jobs:
                   manifest=json.loads(public('version.json'))
                   html=public('index.html').decode('utf-8')
                   title=re.search(r'<title>[^<]*\b(v\d+\.\d+)</title>',html)
-                  if manifest.get('version')==v and manifest.get('gitBlobSha')==candidate['gitBlobSha'] and title and title.group(1)==v:
+                  def blob(data): return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+                  if manifest==candidate and title and title.group(1)==v and all(blob(public(path))==candidate['gitBlobSha'] for path in ('index.html','bill.html',candidate['snapshot'])):
                       print('Published and verified',v);sys.exit(0)
               except Exception as e: print('Public check pending:',type(e).__name__)
               time.sleep(8)

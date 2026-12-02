@@ -2,12 +2,13 @@ name: API application check
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: ['review/**']
 permissions:
   contents: read
+concurrency:
+  group: api-application-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
-  audit:
+  chromium:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -18,13 +19,13 @@ jobs:
       - run: node --test tests/draft-isolation-01.test.mjs
       - run: node --test tests/action-once-01.test.mjs
       - run: node audit-design.cjs
+      - run: python3 tools/test-ci-fast-release-gate.py
       - name: Verify snapshot and version
         run: |
           node -e "const fs=require('fs'),v=require('./version.json');if(!fs.readFileSync(v.entry).equals(fs.readFileSync(v.snapshot)))process.exit(1)"
-      - name: Install browser test tools
-        run: |
-          npm install --no-save --no-package-lock playwright
-          npx playwright install --with-deps chromium webkit
+      - uses: ./.github/actions/ci-browser-setup
+        with:
+          playwright-version: '1.65.2'
       - name: Verify DRAFT-ISOLATION-01 on Chromium and WebKit
         run: node tests/draft-isolation-01-browser.cjs
       - name: Verify ACTION-ONCE media F5 on Chromium and WebKit
@@ -33,5 +34,25 @@ jobs:
         run: node tests/callback-01-browser.cjs
       - name: Verify API 1–7 on real Chromium
         run: node audit-api-browser.cjs
+  webkit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ci-browser-setup
+        with:
+          playwright-version: '1.65.2'
       - name: Verify live mobile jump on WebKit
         run: node audit-api-browser.cjs --webkit-tail
+  audit:
+    # Preserve the original required check name, but only after both independent runners finish.
+    if: always()
+    needs: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both browser gates
+        env:
+          CHROMIUM_RESULT: ${{ needs.chromium.result }}
+          WEBKIT_RESULT: ${{ needs.webkit.result }}
+        run: |
+          test "$CHROMIUM_RESULT" = success
+          test "$WEBKIT_RESULT" = success

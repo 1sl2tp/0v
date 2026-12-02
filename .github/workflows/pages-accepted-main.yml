@@ -72,18 +72,27 @@ jobs:
           assert json.loads(base64.b64decode(contents('version.json',head)['content']))==expected
           for path in (expected['entry'],expected['billEntry'],expected['snapshot']):
               assert contents(path,head)['sha']==expected['gitBlobSha'],path
-          required={'SCROLL-01 S6 single tail writer','Bank database fixture','CACHE-LIFECYCLE-01 delta policy candidate','Focused bill evidence cache','API application check'}
-          runs=api('/actions/runs?event=pull_request&head_sha='+head+'&per_page=100')
-          assert runs['total_count']<=100,'CI inventory exceeds bound'
-          selected={}
-          for run in runs['workflow_runs']:
-              if run['name'] not in required or run['head_sha']!=head: continue
-              if run['name'] not in selected or run['id']>selected[run['name']]['id']: selected[run['name']]=run
-          assert set(selected)==required,'missing exact-head CI'
-          for name,run in selected.items():
-              assert run['status']=='completed' and run['conclusion']=='success',(name,run['id'])
-              assert run['head_repository']['full_name']==repo
-          print('ACCEPTED MAIN',v,'PR',pr['number'],head,'5/5',source)
+          # Historical releases retain their original evidence contract. New CI-FAST releases use the full inventory.
+          if git('ls-tree',release,'--','tools/ci-fast-release-gate.py'):
+              import runpy
+              gate=runpy.run_path('tools/ci-fast-release-gate.py')
+              present={gate['ROOT']+p for p in gate['RUNTIME'] if git('ls-tree',release,'--',gate['ROOT']+p)}
+              items,required=gate['inventory'](api('/actions/workflows?per_page=100'),present)
+              selected=gate['exact_runs'](api('/actions/runs?event=pull_request&head_sha='+head+'&per_page=100'),items,required,repo=repo,head=head,branch=pr['head']['ref'],number=pr['number'],base=git('rev-parse',release+'^1'))
+              print('ACCEPTED MAIN',v,'PR',pr['number'],head,str(len(selected))+'/'+str(len(selected)),source)
+          else:
+              required={'SCROLL-01 S6 single tail writer','Bank database fixture','CACHE-LIFECYCLE-01 delta policy candidate','Focused bill evidence cache','API application check'}
+              runs=api('/actions/runs?event=pull_request&head_sha='+head+'&per_page=100')
+              assert runs['total_count']<=100,'CI inventory exceeds bound'
+              selected={}
+              for run in runs['workflow_runs']:
+                  if run['name'] not in required or run['head_sha']!=head: continue
+                  if run['name'] not in selected or run['id']>selected[run['name']]['id']: selected[run['name']]=run
+              assert set(selected)==required,'missing exact-head CI'
+              for name,run in selected.items():
+                  assert run['status']=='completed' and run['conclusion']=='success',(name,run['id'])
+                  assert run['head_repository']['full_name']==repo
+              print('ACCEPTED MAIN',v,'PR',pr['number'],head,'5/5',source)
           pages=api('/pages')
           assert pages.get('build_type')=='workflow','Pages source must be GitHub Actions; no automatic settings mutation'
           def read(path):

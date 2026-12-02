@@ -2,7 +2,7 @@ name: Focused bill evidence cache
 on:
   pull_request:
     branches: [main]
-    paths: ['tests/focused-bill-evidence-cache-browser.cjs','.github/workflows/focused-bill-evidence-cache.yml','index.html']
+    paths: ['tests/focused-bill-evidence-cache-browser.cjs','.github/workflows/focused-bill-evidence-cache.yml','.github/actions/ci-browser-setup/**','index.html']
 permissions:
   contents: read
 jobs:
@@ -11,9 +11,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/ci-browser-setup
         with:
-          node-version: '22'
-      - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium webkit
+          playwright-version: '1.56.1'
       - run: node tests/focused-bill-evidence-cache-browser.cjs

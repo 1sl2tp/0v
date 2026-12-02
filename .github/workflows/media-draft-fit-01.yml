@@ -2,10 +2,10 @@ name: MEDIA-DRAFT-FIT-01 targeted native photo
 on:
   push:
     branches: ['staging/media-draft-fit-v13309']
-    paths: ['index.html','tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml']
+    paths: ['index.html','tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml','.github/actions/ci-browser-setup/**']
   pull_request:
     branches: [main]
-    paths: ['tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml']
+    paths: ['tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml','.github/actions/ci-browser-setup/**']
 permissions:
   contents: read
 jobs:
@@ -14,9 +14,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/ci-browser-setup
         with:
-          node-version: '22'
-      - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium webkit
+          playwright-version: '1.56.1'
       - run: node tests/media-draft-fit-browser.cjs
