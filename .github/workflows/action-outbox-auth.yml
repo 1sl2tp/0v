@@ -1,0 +1,48 @@
+name: ACTION-OUTBOX-01 isolated real Auth AAL2
+on:
+  pull_request:
+    branches: [main]
+    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-auth.yml']
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fixture_only
+          POSTGRES_DB: outbox_auth_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d outbox_auth_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      OUTBOX_AUTH_FIXTURE: '1'
+      FIXTURE_JWT_SECRET: local-outbox-fixture-only-not-a-production-key-2026
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGDATABASE: outbox_auth_fixture
+      PGPASSWORD: fixture_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate and start disposable GoTrue
+        run: |
+          bash -n staging/action-outbox-01/auth-start-local.sh
+          bash staging/action-outbox-01/auth-start-local.sh
+      - run: npm install --no-save --no-package-lock @supabase/supabase-js@2.57.4
+      - run: node staging/action-outbox-01/auth-aal2-local.mjs
+      - if: failure()
+        run: docker logs --tail 30 outbox-auth-fixture 2>&1 | sed -E 's/(eyJ)[A-Za-z0-9._-]+/[redacted]/g'
+      - if: always()
+        run: docker rm -f outbox-auth-fixture || true

@@ -76,8 +76,8 @@ function authority({withFile=false}={}){
   const choose=async()=>{const [picker]=await Promise.all([p.waitForEvent('filechooser'),p.locator('#mediaBtn').click()]);await picker.setFiles(files);await p.waitForFunction(()=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===2&&document.querySelector('#composer').dataset.mediaPending==='false')};
   const send=p.getByRole('button',{name:'Gửi tin nhắn',exact:true}),draft=p.locator('#draft');
   await draft.fill(caption);await choose();await send.click();await p.getByText(/Chưa xác nhận gửi ảnh/).waitFor();assert.equal(server.state.commits,1);assert.deepEqual(server.state.calls,['prepare','upload','upload','finish']);const ticket=structuredClone(server.state.ticket);
-  await p.reload();await ready(p);await p.getByText(/Lệnh gửi ảnh trước chưa xác nhận/).waitFor();assert.equal(server.state.calls.length,4,'reload must not upload or send');
-  await choose();await draft.fill('Caption sai');await send.click();await p.getByText(/Lệnh gửi trước chưa xác nhận/).waitFor();assert.equal(server.state.calls.length,4);
+  await p.reload();await ready(p);await p.getByText(/Ảnh trước chưa xác nhận/).waitFor();await p.getByRole('button',{name:'Kiểm tra lệnh trước',exact:true}).waitFor();assert.equal(server.state.calls.length,4,'reload must not upload or send');
+  await choose();await draft.fill('Caption sai');await send.click();await p.getByText(/Ảnh trước chưa xác nhận/).waitFor();await p.getByRole('button',{name:'Kiểm tra lệnh trước',exact:true}).waitFor();assert.equal(server.state.calls.length,4);
   await draft.fill(caption);await send.click();await p.waitForFunction(()=>document.querySelector('#draft').value===''&&document.querySelectorAll('[data-draft-media] .draft-media-item').length===0);
   assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','finish','prepare','finish']);assert.equal(server.state.commits,1);
   await canonical(p);await p.evaluate(()=>{fixtureWake();fixtureWake();fixtureWake()});await canonical(p);
