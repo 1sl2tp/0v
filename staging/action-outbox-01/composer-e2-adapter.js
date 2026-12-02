@@ -60,7 +60,7 @@
   const route=navigationEpoch,keys=JSON.stringify(items.map(x=>x.key));
   const valid=()=>stageCurrent(owner)&&selected===row.id&&active===row.id&&draftOwner?.session===owner&&draftOwner.contact===row.id&&root.dataset.screen==='chat'&&!navigationPending&&route===navigationEpoch&&rows.some(r=>r.id===row.id&&r.conversationId===row.conversationId)&&Input.commitMessage(draft.value).text===body&&!DraftMedia.pending(row.id)&&JSON.stringify(DraftMedia.list(row.id).map(x=>x.key))===keys;
   if(!valid())return;sending=true;updateComposer();
-  try{const assets=items.map(x=>({blob:x.blob,sha256:x.fingerprint.split(':').at(-1),width:x.width,height:x.height}));const result=await stageSession.admit({account:owner.accountId,contact:row.id,room:row.conversationId,body,assets,items,valid});if(valid()&&!['accepted','existing'].includes(result.status))setSendStatus('Lệnh chưa được nhận: '+result.status+'. Giữ bản nháp.')}
+  try{const assets=[];for(const x of items){const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await x.blob.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');if(!valid())return;assets.push({blob:x.blob,sha256,width:x.width,height:x.height})}const result=await stageSession.admit({account:owner.accountId,contact:row.id,room:row.conversationId,body,assets,items,valid});if(valid()&&!['accepted','existing'].includes(result.status))setSendStatus('Lệnh chưa được nhận: '+result.status+'. Giữ bản nháp.')}
   catch(e){if(valid())setSendStatus('Chưa nhận lệnh an toàn. Giữ bản nháp.')}
   finally{if(stageCurrent(owner)){sending=false;updateComposer();if(liveSyncDirty)wakeLiveSync(owner)}}
  }

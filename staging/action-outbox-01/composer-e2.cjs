@@ -19,6 +19,7 @@ function build(){
  html=once(html,'await loadDirectory();if(scope!==captured)return;if(packageEnabled)','await loadDirectory();if(scope!==captured)return;await stageStart(captured);if(scope!==captured)return;if(packageEnabled)');
  html=once(html,' const id=contact.id,previous=pending.get(id);',' if(!standaloneBills)return stageAdmit(owner,contact,body,[]);\n const id=contact.id,previous=pending.get(id);');
  html=once(html," const route=navigationEpoch,lease=ActionController.claim(owner,'media:'+id);"," if(!standaloneBills)return stageAdmit(owner,contact,body,items);\n const route=navigationEpoch,lease=ActionController.claim(owner,'media:'+id);");
+ html=once(html,'const valid=()=>scope===owner&&owner.approved&&rows.some(r=>r.id===contact.id&&r.conversationId===batch.room);','const valid=()=>scope===owner&&owner.approved&&(!owner.outboxFence||stageCurrent(owner))&&rows.some(r=>r.id===contact.id&&r.conversationId===batch.room);');
  html=once(html,'const {data,error}=await client.auth.getSession();const token=data?.session?.access_token;','const {data,error}=await client.auth.getSession();const token=data?.session?.access_token;if(owner.outboxFence&&stageFence(token)!==owner.outboxFence)throw Error("outbox_scope");');
  html=once(html,'...(local?.message?[local.message]:[])]),projection=','...(local?.message?[local.message]:[]),...stageMessages(row,snapshot)]),projection=');
  html=once(html,'const parts=assets.filter(x=>x.message_id===msg.id);const known=','const parts=assets.filter(x=>x.message_id===msg.id),localMedia=stageMedia(msg.id);const known=');
