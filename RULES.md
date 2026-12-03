@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.315)
+## 00. Chỉ mục rule đang có hiệu lực (v13.316)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2444,3 +2444,15 @@ Nguồn: https://github.com/github/spec-kit/blob/main/docs/reference/agentic-sdd
 - SDD-04: Analyze — đối chiếu spec/plan/tasks/rule trước implementation; xử lý mâu thuẫn trước khi sửa. Kiểm tra head/base mới nhất, diff và CI đúng SHA; không chạy lại trùng, không xóa test hay nới ngưỡng để xanh.
 - SDD-05: Implement + Verify/Converge — sửa tại owner, thêm regression, chạy audit-design và CI hiện hữu, kiểm tra diff, snapshot/manifest/blob và Pages. UI: Chromium/WebKit 320/375/390/430, native iPhone Safari/PWA, ảnh thực tế trước/sau; tách warm/cold cache, F5, mất mạng, đổi phòng/phiên. Không tuyên bố PASS khi chưa có bằng chứng. Chỉ merge đúng head qua đủ cổng; native pending ghi riêng khi người dùng cho phát hành trước.
 - SDD-06: Evidence/acceptance — checklist yêu cầu không phải kết quả test; mỗi mục ghi PASS/FAIL/PENDING, link log và số đo, không dùng mock ACK làm bằng chứng gửi thật. Khi phát hiện lỗi mới, bổ sung spec và regression trước sửa. CI static chỉ kiểm tra sự hiện diện rule và hồ sơ, không chứng nhận tuân thủ thực tế hay native.
+
+
+### MOBILE-GLASS-05 — static modal backdrop (v13.316 candidate)
+- Surface/Popup: static standard modal dim uses one shared rgba(0,0,0,.35) backdrop, opacity 1, no forced will-change layer. Same visual dimming, no animation, preserve native showModal/close, focus, active owner and scope. Do not change KB4 or existing GLASS thresholds. Candidate only until exact CI; native pending.
+
+
+### LIVE-RESUME-01–03 — early authorized restore wake (v13.316 candidate)
+A visible foreground/pageshow/online event during authorized chat restore before live sync owner starts retains one scope-bound wake intent. Consume only matching scope on owner startup through existing wakeLiveSync; clear on stop/revoke/account change; do not add timers, unconditional initial read, or change media/keyboard/auth/financial policy. Native and exact CI pending.
+
+
+### MOBILE-GLASS-05/06 — opaque chat G1 face (v13.316 candidate)
+- Supersedes gradient-only G1 chat paint: root mobile face uses opaque paper, Top directory gradient override retained, G2 popup uses independent original gradient token. Existing accessibility flat overrides both; no new layers, shadow, blur default, geometry or KB4 changes. Exact API phase evidence 47126129749 background-only solid meets existing gates while popup-only solid does not. Preserve original timing, samples, geometry, contrast and previous controls. Native and exact new CI pending.
