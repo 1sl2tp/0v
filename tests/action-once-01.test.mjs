@@ -215,3 +215,15 @@ test('explicit retirement fences old key and exact retired payload after reload;
  assert.equal(await reloaded.runText({...p,body:'new text'},async(c,ack)=>{assert.notEqual(c.key,key);await ack()},f.env),'executed');
  const records=JSON.parse([...f.data.values()][0]);const old=Object.values(records).find(r=>r.key===key);assert(old.retiredScope);assert.equal(old.ackAt,null);
 });
+
+test('MEDIA-DRAFT-FIT-03: 48MP JPEG/PNG/HEIC fits bounded outgoing canvas without changing owner caps',async()=>{
+ let width=0,height=0,draws=0;
+ const canvas={get width(){return width},set width(v){width=v},get height(){return height},set height(v){height=v},getContext(){return {drawImage(_img,_x,_y,w,h){assert(w*h<=4000000&&w<=4096&&h<=4096);draws++}}},toBlob(cb,type){cb(new Blob(['fitted'],{type}))}};
+ const media=new Function('document','return ({normalizeMime(v){return v},'+slice(' async fitOutgoingDraftImage(blob,img,valid){',' draftPreview(item){')+'})')({createElement:()=>canvas});
+ for(const type of ['image/jpeg','image/png','image/heic']){
+  const out=await media.fitOutgoingDraftImage(new Blob(['source'],{type}),{naturalWidth:8000,naturalHeight:6000},()=>true);
+  assert(out.width*out.height<=4000000&&out.width<=4096&&out.height<=4096);assert(Math.abs(out.width/out.height-4/3)<.002);assert.equal(out.blob.type,type==='image/png'?'image/png':'image/jpeg');assert.equal(width,0);assert.equal(height,0);
+ }
+ assert.equal(draws,3);
+ await assert.rejects(media.fitOutgoingDraftImage(new Blob(['source'],{type:'image/jpeg'}),{naturalWidth:10000,naturalHeight:10000},()=>true),/draft_image_source/);
+});

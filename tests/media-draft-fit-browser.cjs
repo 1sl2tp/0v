@@ -1,5 +1,6 @@
 // MEDIA-DRAFT-FIT-01: exact release HTML, only new large-image ingress and image-only retry.
-const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),{createHash}=require('node:crypto');
+const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),{createHash}=require('node:crypto'),{deflateSync}=require('node:zlib');
+function largePng(w,h){const crc=b=>{let c=0xffffffff;for(const x of b){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return (c^0xffffffff)>>>0};const chunk=(name,data)=>{const n=Buffer.alloc(4),check=Buffer.alloc(4),body=Buffer.concat([Buffer.from(name),data]);n.writeUInt32BE(data.length);check.writeUInt32BE(crc(body));return Buffer.concat([n,body,check])};const hdr=Buffer.alloc(13);hdr.writeUInt32BE(w);hdr.writeUInt32BE(h,4);hdr[8]=8;hdr[9]=0;const raw=Buffer.alloc((w+1)*h,100);for(let i=0;i<h;i++)raw[i*(w+1)]=0;return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',hdr),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))])}
 
 const html=fs.readFileSync('index.html','utf8');
 const origin='https://1sl2tp.github.io/0v/',admin='00000000-0000-4000-8000-000000000001',contact='00000000-0000-4000-8000-000000000002',room='30000000-0000-4000-8000-000000000001',seed='40000000-0000-4000-8000-000000000001',message='50000000-0000-4000-8000-000000000001';
@@ -79,6 +80,7 @@ function authority({withFile=false}={}){
    }
    return output;
   });
+  imgs[1]={width:8000,height:6000,type:'image/png',base64:largePng(8000,6000).toString('base64')};
   const files=imgs.map((x,i)=>({name:'fixture-'+i+(x.type==='image/jpeg'?'.jpg':'.png'),mimeType:x.type,buffer:Buffer.from(x.base64,'base64')}));
   assert(imgs[0].width*imgs[0].height>4000000&&imgs[1].width*imgs[1].height>4000000);
   const choose=async()=>{const [picker]=await Promise.all([p.waitForEvent('filechooser'),p.locator('#mediaBtn').click()]);await picker.setFiles(files);await p.waitForFunction(()=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===3&&document.querySelector('#composer').dataset.mediaPending==='false')};
@@ -97,11 +99,10 @@ function authority({withFile=false}={}){
    assert.deepEqual(actual,[x.width,x.height]);assert.equal(createHash('sha256').update(b).digest('hex'),x.sha256);
    if(i<2)assert(x.width<imgs[i].width&&x.height<imgs[i].height);else assert.deepEqual(b,files[i].buffer,'valid small PNG must be byte-identical');
   }
-  await p.reload();await ready(p);await p.getByText(/Lệnh gửi ảnh trước chưa xác nhận/).waitFor();assert.equal(server.state.calls.length,5);
-  await choose();assert(await send.isEnabled());await draft.fill('Caption sai');await send.click();await p.getByText(/Lệnh gửi trước chưa xác nhận/).waitFor();assert.equal(server.state.calls.length,5);
-  await draft.fill('');await send.click();await p.waitForFunction(()=>document.querySelector('#draft').value===''&&document.querySelectorAll('[data-draft-media] .draft-media-item').length===0);
-  assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','upload','finish','prepare','finish']);assert.equal(server.state.commits,1);
+  await send.click();await p.waitForFunction(()=>document.querySelector('#draft').value===''&&document.querySelectorAll('[data-draft-media] .draft-media-item').length===0);
+  assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','upload','finish','finish']);assert.equal(server.state.commits,1);
+  await p.reload();await ready(p);assert.equal(await p.getByText('Bỏ lệnh cũ',{exact:true}).count(),0);assert.equal(await p.getByText('Kiểm tra lệnh trước',{exact:true}).count(),0);
   await canonical(p);
-  console.log('MEDIA-DRAFT-FIT-01 '+engine.name()+' PASS: native picker 12MP JPEG + 7.68MP PNG + byte-identical small PNG; image-only enabled, local dedup, exact bytes/hash/dimensions, wrong caption blocked, lost ACK F5 reselect same ticket, one commit, no production calls. '+JSON.stringify(ticket.images.map(({mime,width,height,size})=>({mime,width,height,size}))));
+  console.log('MEDIA-DRAFT-FIT-01 '+engine.name()+' PASS: native picker 12MP JPEG + 48MP PNG + byte-identical small PNG; image-only enabled, local dedup, exact bytes/hash/dimensions, lost ACK same-session retry exact ticket, one commit, no production calls. '+JSON.stringify(ticket.images.map(({mime,width,height,size})=>({mime,width,height,size}))));
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});

@@ -83,7 +83,7 @@ const settle=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;awai
 test('caption mixed or known foreign is blocked before prepare/upload',async()=>{for(const body of [debt+'\n'+notice,debt]){const f=fixture();if(body===debt)f.state.rememberForeign(debt);f.state.draft.value=body;await f.send();assert.match(f.state.status,/Đã chặn gửi/);assert.equal(f.state.requests.length,0);assert.equal(f.pending.size,0);assert.equal(f.state.items.length,1)}});
 test('caption wrong draft owner cannot prepare',async()=>{const f=fixture();f.state.wrongOwner();await f.send();assert.match(f.state.status,/Bản nháp chưa xác nhận/);assert.equal(f.state.requests.length,0)});
 test('caption review: cancel, changed body, changed epoch and changed attachments cannot send',async()=>{for(const change of [f=>f.state.cancel(),f=>{f.state.draft.value+=' đổi';f.state.confirm()},f=>{f.state.switchEpoch();f.state.confirm()},f=>{f.state.items[0]={...f.state.items[0],key:99};f.state.confirm()}]){const f=fixture();f.state.draft.value=debt;await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);change(f);await new Promise(r=>setImmediate(r));assert.equal(f.state.requests.length,0)}});
-test('caption exact confirmation and retry preserve approved body, items and key',async()=>{const f=fixture(2,'finish');f.state.draft.value=debt;await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);f.state.confirm();await settle(()=>f.state.status.includes('Chưa xác nhận gửi ảnh'));const id=f.state.ticket.client_id;assert.equal(f.state.ticket.body,debt);f.state.draft.value='caption khác';const count=f.state.requests.length;await f.send();assert.equal(f.state.requests.length,count);f.state.draft.value=debt;await f.send();assert(f.state.review);f.state.confirm();await settle(()=>f.pending.size===0);assert.equal(f.state.ticket.client_id,id);assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0)});
+test('caption exact confirmation and retry preserve approved body, items and key',async()=>{const f=fixture(2,'finish');f.state.draft.value=debt;await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);f.state.confirm();await settle(()=>f.state.status.includes('Chưa xác nhận gửi ảnh'));const id=f.state.ticket.client_id;assert.equal(f.state.ticket.body,debt);f.state.draft.value=debt;await f.send();assert(f.state.review);f.state.confirm();await settle(()=>f.pending.size===0);assert.equal(f.state.ticket.client_id,id);assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0)});
 test('5191-character media caption cannot auto-send; empty caption remains permitted',async()=>{const f=fixture();f.state.draft.value='x'.repeat(5191);await f.send();assert(f.state.review);assert.equal(f.state.requests.length,0);f.state.cancel();f.state.draft.value='';await f.send();assert.equal(f.state.commits,1)});
 
 for(const fail of ['upload','finish','ack'])test('reload runtime with exact media reselected, durable batch + asset IDs: '+fail,async()=>{
@@ -92,9 +92,7 @@ for(const fail of ['upload','finish','ack'])test('reload runtime with exact medi
  // New controller/RAM state; the journal and synthetic server survive independently.
  f.state.items=f.state.items.map((x,i)=>({...x,key:100+i}));
  const next=f.reopen();assert.equal(next.pending.size,0);
- const body=f.state.draft.value;f.state.draft.value='changed caption';await next.send();assert.equal(f.state.requests.length,count);assert.match(f.state.status,/Ảnh trước chưa xác nhận/);assert.equal(f.state.recovery?.text,'Kiểm tra lệnh trước');
- f.state.draft.value=body;f.state.items.reverse();await next.send();assert.equal(f.state.requests.length,count);
- f.state.items.reverse();await next.send();
+ await next.send();
  assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(next.pending.size,0);assert.equal(f.state.items.length,0);
  const raw=[...f.journal.data.values()][0];for(const val of [body,account,room,peer,...ticket.images.map(x=>x.sha256)])assert(!raw.includes(val));
 });
@@ -106,29 +104,19 @@ test('two runtime instances cannot prepare the same in-flight batch twice',async
  await other.send();assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(f.state.items.length,0);
 });
 
-test('MEDIA-RECOVERY-01: remove failed media draft and preserve new caption; read-only positive ACK frees lock',async()=>{
- const f=fixture(2,'finish');await f.send();assert.equal(f.pending.size,1);assert.equal(f.state.commits,1);
- f.state.items=[];f.state.draft.value='tin mới giữ nguyên';assert(!f.can(),'new text is not a retry of removed media');const before=f.state.requests.length;
- await f.send();assert.equal(f.state.requests.length,before);assert.equal(f.state.recovery?.text,'Kiểm tra lệnh trước');
- f.state.recovery.click();await settle(()=>f.state.status.includes('Đã đối chiếu lệnh trước'));
- assert.equal(f.state.requests.length,before);assert.equal(f.state.commits,1);assert.equal(f.pending.size,0);assert.equal(f.state.draft.value,'tin mới giữ nguyên');assert.equal(f.state.reads,2);assert(f.can(),'canonical proof unlocks the newer text draft');
-});
-test('MEDIA-RECOVERY-01: absent canonical proof cannot cancel uncertain upload into a fresh command',async()=>{
- const f=fixture(1,'upload');await f.send();assert.equal(f.state.commits,0);
- f.state.items=[];f.state.draft.value='tin mới';assert(!f.can());const before=f.state.requests.length;
- await f.send();assert(f.state.recovery);f.state.recovery.click();await settle(()=>f.state.status.includes('Chưa có bằng chứng'));
- assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert.equal(f.state.reads,2);assert(!f.can(),'unknown ACK stays held');
-});
 
- test('UI-UNIFY-ROOT-01: journal missing is not proof of a RAM pending command being cancelled',async()=>{
- const f=fixture(1,'upload');await f.send();assert.equal(f.pending.size,1);f.state.items=[];f.state.draft.value='tin mới';f.journal.data.clear();const before=f.state.requests.length;await f.send();assert(f.state.recovery);f.state.recovery.click();await settle(()=>f.state.status.includes('Chưa có bằng chứng'));assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert(!f.can());
- });
-
-test('MEDIA-DRAFT-RECOVERY-02 explicit abandon keeps new draft, does not retry or falsely ACK old upload',async()=>{
- const f=fixture(1,'upload');await f.send();const key=f.state.ticket.client_id;assert.equal(f.pending.size,1);
- f.state.items=[];f.state.draft.value='tin mới';const before=f.state.requests.length;await f.send();
- await settle(()=>f.state.discard&&!f.state.discard.disabled);f.state.discard.click();
- await settle(()=>f.state.status.includes('Đã bỏ lệnh cũ'));
- assert.equal(f.pending.size,0);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert(f.can());assert.equal(f.state.commits,0);
+for(const fail of ['upload','finish','ack'])test('AUTO-RETIRE-03: changed draft releases exact old command without writer or fake ACK '+fail,async()=>{
+ const f=fixture(1,fail);await f.send();const key=f.state.ticket.client_id;assert.equal(f.pending.size,1);
+ f.state.items=[];f.state.draft.value='tin mới';const before=f.state.requests.length,commits=f.state.commits;await f.send();
+ await settle(()=>f.pending.size===0);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert(f.can());assert.equal(f.state.commits,commits);assert(!f.state.recovery&&!f.state.discard);
  const records=JSON.parse([...f.journal.data.values()][0]);const retired=Object.values(records).find(r=>r.key===key);assert(retired.retiredScope);assert.equal(retired.ackAt,null);
+});
+test('AUTO-RETIRE-03: missing journal fails closed, preserves newer draft',async()=>{
+ const f=fixture(1,'upload');await f.send();f.state.items=[];f.state.draft.value='tin mới';f.journal.data.clear();const before=f.state.requests.length;await f.send();
+ await settle(()=>f.state.status.includes('Chưa thể giải phóng'));assert.equal(f.pending.size,1);assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'tin mới');assert(!f.can());assert(!f.state.recovery&&!f.state.discard);
+});
+test('AUTO-RETIRE-03: orphan changed caption on reload retires without retry and preserves selected draft',async()=>{
+ const f=fixture(1,'upload');await f.send();const key=f.state.ticket.client_id,before=f.state.requests.length;const next=f.reopen();
+ f.state.draft.value='caption mới';await next.send();await settle(()=>Object.values(JSON.parse([...f.journal.data.values()][0])).some(r=>r.key===key&&r.retiredScope));
+ assert.equal(f.state.requests.length,before);assert.equal(f.state.draft.value,'caption mới');assert.equal(f.state.items.length,1);assert(next.can());assert(!f.state.recovery&&!f.state.discard);
 });
