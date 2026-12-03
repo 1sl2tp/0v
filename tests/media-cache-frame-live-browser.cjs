@@ -49,7 +49,16 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   imgs.forEach((b,i)=>bytes.set(assets[i].storage_key,Buffer.from(b,'base64')));
   // Actual intercepted live room, delayed downloads, exact DOM and F5.
   await p.setViewportSize({width:390,height:844});let release;state.hold=true;state.release=new Promise(r=>release=r);
-  await p.goto(origin+'?live=1&cachecheck=1');await p.locator('#contacts').getByText(name,{exact:true}).click();
+  await p.goto(origin+'?live=1&cachecheck=1');await p.locator('#contacts').getByText(name,{exact:true}).waitFor();
+  // T4a: browser layout baseline, not physical safe-area/standalone proof.
+  const layoutProof=[];
+  for(const width of [320,375,390,430]){
+   await p.setViewportSize({width,height:844});
+   await p.evaluate(async()=>{for(let i=0;i<6;i++)await new Promise(requestAnimationFrame)});
+   const q=await p.evaluate(()=>{const a=document.querySelector('#app'),d=a.querySelector('.directory'),l=d.querySelector('.contacts'),f=d.querySelector('.dir-bottom'),nav=f.querySelector('[data-mobile-nav]'),v=visualViewport,r=a.getBoundingClientRect(),panel=d.getBoundingClientRect(),list=l.getBoundingClientRect(),foot=f.getBoundingClientRect(),top=[...d.querySelectorAll('.filters>button.directory-group-toggle,.directory-primary-filters>button,#searchToggle,#directoryMenuButton')].map(b=>{const k=b.getBoundingClientRect();return {left:k.left,right:k.right,top:k.top,bottom:k.bottom,fit:b.scrollWidth<=b.clientWidth+1&&b.scrollHeight<=b.clientHeight+1,hit:b.contains(document.elementFromPoint(k.x+k.width/2,k.y+k.height/2))}});return {width:innerWidth,screen:a.dataset.screen,standalone:matchMedia('(display-mode: standalone)').matches,shellGap:v.offsetTop+v.height-r.bottom,panelGap:r.bottom-panel.bottom,listGap:foot.top-list.bottom,footerGap:panel.bottom-foot.bottom,footerPad:parseFloat(getComputedStyle(f).paddingBottom)||0,safe:parseFloat(getComputedStyle(a).getPropertyValue('--safe-visible-bottom'))||0,navHeight:nav.getBoundingClientRect().height,topValid:top.length===5&&top.every(b=>b.left>=v.offsetLeft-1&&b.right<=v.offsetLeft+v.width+1&&b.top>=v.offsetTop-1&&b.bottom<=v.offsetTop+v.height+1&&b.fit&&b.hit)}});
+   assert(q.screen==='contacts'&&q.topValid&&q.navHeight>0&&q.footerPad>=q.safe-1&&['shellGap','panelGap','listGap','footerGap'].every(k=>Math.abs(q[k])<=1),JSON.stringify(q));layoutProof.push(q);
+  }
+  await p.setViewportSize({width:390,height:844});await p.locator('#contacts').getByText(name,{exact:true}).click();
   const group=p.locator('[data-live-message-id="'+message+'"] [data-media-stable-frame=true]');
   await group.waitFor();const tiles=group.locator('.media-tile');
   const measure=()=>tiles.evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}));
@@ -66,8 +75,19 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   await p.waitForFunction(()=>window.crmCacheStats().durableWrites>=4,{},{timeout:30000});
   const warm={...state};const warmAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);await p.reload();await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
   const f5=await p.evaluate(()=>window.crmCacheStats());assert.equal(f5.downloads,0);assert.equal(f5.downloadBytes,0);assert(f5.durableHits>=4);assert(state.batch>warm.batch,'default metadata batch exercised');assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),warmAttempts,'warm F5 cannot even attempt a storage download');
+  // T3b: synthetic visibility lifecycle with actual fresh thread projection.
+  const foregroundBefore=await group.evaluate(e=>{window.__t3bTiles=[...e.querySelectorAll('.media-tile')];window.__t3bImgs=window.__t3bTiles.map(t=>t.querySelector('img'));return window.__t3bImgs.map(i=>i.currentSrc||i.src)});
+  const foregroundAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);
+  await p.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))});
+  msgs[0].body='Tin mới';
+  try{await p.evaluate(()=>window.fixtureWake());assert.equal(await p.locator('[data-live-message-id="'+seed+'"]').innerText().then(x=>x.includes('Tin mẫu')),true);
+  }finally{await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));window.dispatchEvent(new Event('online'))})}
+  await p.locator('[data-live-message-id="'+seed+'"]').getByText('Tin mới',{exact:true}).waitFor({timeout:15000});
+  await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  const foregroundAfter=await group.evaluate(e=>{const ts=[...e.querySelectorAll('.media-tile')],imgs=ts.map(t=>t.querySelector('img'));return {sameTiles:ts.every((t,i)=>t===window.__t3bTiles[i]),sameImgs:imgs.every((t,i)=>t===window.__t3bImgs[i]),urls:imgs.map(i=>i.currentSrc||i.src),pixels:imgs.every(i=>i.complete&&i.naturalWidth>0&&i.naturalHeight>0)}});
+  assert(foregroundAfter.sameTiles&&foregroundAfter.sameImgs&&foregroundAfter.pixels);assert.deepEqual(foregroundAfter.urls,foregroundBefore);assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),foregroundAttempts);
   const pre=await measure();assets[3].width_px=90;assets[3].height_px=160;await p.evaluate(()=>window.fixtureWake());await p.waitForTimeout(800);const post=await measure();assert(Math.max(...pre.flatMap((r,i)=>r.map((v,j)=>Math.abs(v-post[i][j]))))<=1);
   assert.equal(state.downloads,warm.downloads,'Realtime metadata-only refresh must not redownload');
-  console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key))}));
+  console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key)),foreground:{sameTiles:foregroundAfter.sameTiles,sameImgs:foregroundAfter.sameImgs,pixels:foregroundAfter.pixels,extraAttempts:0},layoutProof}));
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});

@@ -894,3 +894,7 @@ Base v13.312 main 6983e9e8, Pages 47004358574 verified. Prior audit repeatedCoun
 
 ### UI-NATIVE-SDD-01 T3a (03/12 VN)
 Released v13.315 main 8ab5e725 Pages 47041064097. T3a test-only controlled cold pending/error/retry and warm F5 storage-attempt evidence in existing MEDIA-CACHE-FRAME fixture. CI PENDING; no runtime/version change; T3b foreground and T4 Top/bottom native remain pending. See CHANGE-CHECK.md for spec and exact gates.
+
+
+### UI-NATIVE-SDD-01 T3b/T4a (03/12 VN)
+#360 a695d302 FRAME/MEDIA/Bank PASS; API WebKit320 GLASS-05 performance gate FAIL. Continue synthetic foreground media identity/zero storage attempts and viewport baseline, no runtime or threshold changes. See CHANGE-CHECK. Exact new CI pending; native pending, v13.315 remains released.
