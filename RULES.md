@@ -2456,3 +2456,7 @@ A visible foreground/pageshow/online event during authorized chat restore before
 
 ### MOBILE-GLASS-05/06 — opaque chat G1 face (v13.316 candidate)
 - Supersedes gradient-only G1 chat paint: root mobile face uses opaque paper, Top directory gradient override retained, G2 popup uses independent original gradient token. Existing accessibility flat overrides both; no new layers, shadow, blur default, geometry or KB4 changes. Exact API phase evidence 47126129749 background-only solid meets existing gates while popup-only solid does not. Preserve original timing, samples, geometry, contrast and previous controls. Native and exact new CI pending.
+
+
+### CACHE-INSTANT-ROOT-01 E0 (P0)
+- CACHE-INSTANT-ROOT-01: Measure exact unchanged baseline before optimization. Current CACHE-FIRST-01a–e, CACHE-API, CACHE-SYNC, KB-LOCK, DRAFT-ISOLATION, SDD remain binding; no cached private paint without current approved scope and room/revision proof. Record diagnostic spans without payloads, keys or production calls; distinguish network bytes from authorization latency, rAF readiness from native paint, controlled cold wait from real timing. No new runtime policy until E0 evidence and explicit owner patch with revoke tests.
