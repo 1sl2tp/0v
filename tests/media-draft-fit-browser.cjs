@@ -99,10 +99,13 @@ function authority({withFile=false}={}){
    assert.deepEqual(actual,[x.width,x.height]);assert.equal(createHash('sha256').update(b).digest('hex'),x.sha256);
    if(i<2)assert(x.width<imgs[i].width&&x.height<imgs[i].height);else assert.deepEqual(b,files[i].buffer,'valid small PNG must be byte-identical');
   }
-  await send.click();await p.waitForFunction(()=>document.querySelector('#draft').value===''&&document.querySelectorAll('[data-draft-media] .draft-media-item').length===0);
-  assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','upload','finish','finish']);assert.equal(server.state.commits,1);
-  await p.reload();await ready(p);assert.equal(await p.getByText('Bỏ lệnh cũ',{exact:true}).count(),0);assert.equal(await p.getByText('Kiểm tra lệnh trước',{exact:true}).count(),0);
+  // Actual settled chat open after F5 automatically retires the old orphan, without writer.
+  await p.reload();await ready(p);
+  await p.waitForFunction(key=>Object.values(JSON.parse(localStorage.getItem('0v.action.text.v1')||'{}')).some(r=>r.key===key&&r.retiredScope&&r.ackAt===null),ticket.client_id);
+  assert.equal(await p.getByText('Bỏ lệnh cũ',{exact:true}).count(),0);assert.equal(await p.getByText('Kiểm tra lệnh trước',{exact:true}).count(),0);
+  assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','upload','finish']);assert.equal(server.state.commits,1);
+  await draft.fill('Tin mới sau khi bỏ lệnh cũ');assert(await send.isEnabled());assert.equal(server.state.calls.length,5);
   await canonical(p);
-  console.log('MEDIA-DRAFT-FIT-01 '+engine.name()+' PASS: native picker 12MP JPEG + 48MP PNG + byte-identical small PNG; image-only enabled, local dedup, exact bytes/hash/dimensions, lost ACK same-session retry exact ticket, one commit, no production calls. '+JSON.stringify(ticket.images.map(({mime,width,height,size})=>({mime,width,height,size}))));
+  console.log('MEDIA-DRAFT-FIT-01 '+engine.name()+' PASS: native picker 12MP JPEG + 48MP PNG + byte-identical small PNG; image-only enabled, local dedup, exact bytes/hash/dimensions, lost ACK F5 auto-retirement, no writer and new text enabled, one commit, no production calls. '+JSON.stringify(ticket.images.map(({mime,width,height,size})=>({mime,width,height,size}))));
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});

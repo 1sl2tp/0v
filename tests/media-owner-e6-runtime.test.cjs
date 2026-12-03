@@ -94,7 +94,7 @@ for(const fail of ['upload','finish','ack'])test('reload runtime with exact medi
  const next=f.reopen();assert.equal(next.pending.size,0);
  await next.send();
  assert.deepEqual(f.state.ticket,ticket);assert.equal(f.state.commits,1);assert.equal(next.pending.size,0);assert.equal(f.state.items.length,0);
- const raw=[...f.journal.data.values()][0];for(const val of [body,account,room,peer,...ticket.images.map(x=>x.sha256)])assert(!raw.includes(val));
+ const raw=[...f.journal.data.values()][0];for(const val of [ticket.body,account,room,peer,...ticket.images.map(x=>x.sha256)])assert(!raw.includes(val));
 });
 test('two runtime instances cannot prepare the same in-flight batch twice',async()=>{
  const f=fixture(2,'finish');f.state.holdPrepare=true;
