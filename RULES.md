@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.314)
+## 00. Chỉ mục rule đang có hiệu lực (v13.315)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2430,3 +2430,7 @@ Base v13.312 main 6983e9e8, Pages 47004358574 verified. Prior audit repeatedCoun
 - Native acceptance pending; protect KB4, cache, SQL, sổ thu, no Outbox activation. Exact 10 CI gates before release.
 
 - Explicit user action “Bỏ lệnh cũ” retires the exact unknown legacy command under the shared contact lease, preserving salted metadata and asset IDs without synthetic ACK; never resend retired payload, never delete server message. Fresh distinct draft allowed. Ordinary upload failures retain exact-key retry. Older open app versions must be reloaded; no server-side cancellation is implied.
+
+### MEDIA-DRAFT-RECOVERY-03 — v13.315
+- Supersedes manual recovery: auto-retire exact orphan legacy journal on settled contact open or changed draft conflict under the same exclusive lease. No replay, fake ACK, server cancellation or writer; preserve new draft and same-session exact retry. Unknown/missing journal fails closed. No recovery buttons.
+- Still-image source cap 64MP, fitted locally to existing 4MP/4096px/15MiB output. Native pending.
