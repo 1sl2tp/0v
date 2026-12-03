@@ -890,3 +890,7 @@ Base released v13.311 c8d7d8fe. Main/Layout owns directory-only quick navigation
 
 ### UI-UNIFY-ROOT-01 E2–E7 — v13.313 candidate (03/12 VN)
 Base v13.312 main 6983e9e8, Pages 47004358574 verified. Prior audit repeatedCount=11: remove five superseded contact/message/meta/link declarations (four review groups plus identical gap); retain protected shell, Surface and accessibility overrides. Media and draft attachment tokens retain default dimensions. Bottom Tiện ích uses Popup-owned directory-bottom placement above reserved nav, Top fallback unchanged; add computed viewport containment/trigger clearance proof in existing browser audit. No new runtime writer, no SQL, ledger, auth, cache or KB4 changes. This is a bounded candidate, not complete native/visual acceptance; full exact 10 workflows and Pages proof required. Native user-approved after release.
+
+
+### UI-NATIVE-SDD-01 T3a (03/12 VN)
+Released v13.315 main 8ab5e725 Pages 47041064097. T3a test-only controlled cold pending/error/retry and warm F5 storage-attempt evidence in existing MEDIA-CACHE-FRAME fixture. CI PENDING; no runtime/version change; T3b foreground and T4 Top/bottom native remain pending. See CHANGE-CHECK.md for spec and exact gates.
