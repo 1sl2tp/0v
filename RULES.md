@@ -2448,3 +2448,7 @@ Nguồn: https://github.com/github/spec-kit/blob/main/docs/reference/agentic-sdd
 
 ### MOBILE-GLASS-05 — static modal backdrop (v13.316 candidate)
 - Surface/Popup: static standard modal dim uses one shared rgba(0,0,0,.35) backdrop, opacity 1, no forced will-change layer. Same visual dimming, no animation, preserve native showModal/close, focus, active owner and scope. Do not change KB4 or existing GLASS thresholds. Candidate only until exact CI; native pending.
+
+
+### LIVE-RESUME-01–03 — early authorized restore wake (v13.316 candidate)
+A visible foreground/pageshow/online event during authorized chat restore before live sync owner starts retains one scope-bound wake intent. Consume only matching scope on owner startup through existing wakeLiveSync; clear on stop/revoke/account change; do not add timers, unconditional initial read, or change media/keyboard/auth/financial policy. Native and exact CI pending.

@@ -5,6 +5,7 @@ const origin='https://1sl2tp.github.io/0v/',admin='00000000-0000-4000-8000-00000
 const name='Khách media mẫu';
 const sdk='('+function(c){
  const {admin,room}=c;const callbacks=[];
+ window.fixtureSubscriptions=()=>callbacks.length;
  window.fixtureWake=()=>{callbacks.forEach(cb=>cb({eventType:'INSERT',new:{conversation_id:room}}));return callbacks.length};
  window.supabase={createClient:()=>({auth:{onAuthStateChange(){},async getSession(){return {data:{session:{user:{id:admin},access_token:'fixture-only'}}}},mfa:{async getAuthenticatorAssuranceLevel(){return {data:{currentLevel:'aal2',nextLevel:'aal2'}}},async listFactors(){return {data:{totp:[{id:'fixture',status:'verified'}]}}}}},channel(){return {on(type,filter,cb){if(type==='postgres_changes'&&filter.table==='v21_messages')callbacks.push(cb);return this},subscribe(){return this}}},removeChannel(){callbacks.length=0},rpc:(n,a)=>window.__fixtureRPC(n,a),storage:{from(bucket){if(bucket!=='v21-media')throw Error('bucket');return {async info(key){return window.__fixtureInfo(key)},async download(key){try{const bytes=await window.__fixtureDownload(key);return {data:new Blob([new Uint8Array(bytes)],{type:key==='fixture/report.csv'?'text/csv':'image/png'})}}catch{return {error:{message:'fixture download failed'}}}}}}}})};
  const original=window.fetch.bind(window);window.fetch=async(input,init)=>{
@@ -20,7 +21,7 @@ const sdk='('+function(c){
 const id=i=>'60000000-0000-4000-8000-'+String(i).padStart(12,'0');
 const dims=[[80,160],[180,90],[100,100],[90,160]];
 (async()=>{for(const engine of [chromium,webkit]){
- const browser=await engine.launch({headless:true});
+ const browser=await engine.launch({headless:true});let unblockRestore=()=>{};
  try{
   const context=await browser.newContext({viewport:{width:390,height:844}}),p=await context.newPage();
   const bytes=new Map(),assets=dims.map(([w,h],i)=>({id:id(i+1),message_id:message,conversation_id:room,owner_account_id:contact,kind:'image',mime_type:'image/png',storage_key:'fixture/photo-'+i+'.png',width_px:i===3?null:w,height_px:i===3?null:h,sort_index:i,deleted_at:null}));
@@ -35,7 +36,7 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
     if(a.p_kind==='directory')return {data:{account_id:admin,contacts:[{id:contact,display_name:name,conversation_id:room,contact_group:'other',preview_text:'Ảnh',latest_at:msgs.at(-1).created_at}]}};
     if(a.p_kind==='thread')return {data:{account_id:admin,messages:msgs}};
    }
-   if(n==='v0_admin_media')return {data:{account_id:admin,assets}};
+   if(n==='v0_admin_media'){if(state.restoreMediaGate){const gate=state.restoreMediaGate;state.restoreMediaGate=null;state.restoreMediaEntered();await gate}return {data:{account_id:admin,assets}};}
    if(n==='v0_admin_media_revisions'){state.batch++;return {data:{account_id:admin,room,revisions:a.p_keys.filter(k=>bytes.has(k)).map(path=>({path,etag:'fixture-'+path,version:''}))}};}
    return {error:{code:'PGRST202',message:'fixture unsupported'}};
   };
@@ -75,7 +76,7 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const pixels=await tiles.evaluateAll(es=>es.map(e=>({ready:e.dataset.imageState==='ready',width:e.querySelector('img')?.naturalWidth||0,height:e.querySelector('img')?.naturalHeight||0,statusHidden:e.querySelector('[data-fixed-image-status]')?.hidden})));assert(pixels.every(x=>x.ready&&x.width>0&&x.height>0&&x.statusHidden));assert.deepEqual(assets.map(a=>state.attempts.get(a.storage_key)),[2,1,1,1]);
   const after=await measure();assert(Math.max(...before.flatMap((r,i)=>r.slice(2).map((v,j)=>Math.abs(v-after[i][j+2]))))<=1);
   await p.waitForFunction(()=>window.crmCacheStats().durableWrites>=4,{},{timeout:30000});
-  const warm={...state};const warmAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);await p.reload();await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  const warm={...state};const warmAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);const restoreEntered=new Promise(r=>state.restoreMediaEntered=r);state.restoreMediaGate=new Promise(r=>unblockRestore=r);await p.reload();await Promise.race([restoreEntered,new Promise((_,reject)=>setTimeout(()=>reject(Error('warm restore media RPC not reached')),15000).unref())]);await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});assert.equal(await p.evaluate(()=>window.fixtureSubscriptions()),0,'resume before Realtime startup, not a timing guess');
   const f5=await p.evaluate(()=>window.crmCacheStats());assert.equal(f5.downloads,0);assert.equal(f5.downloadBytes,0);assert(f5.durableHits>=4);assert(state.batch>warm.batch,'default metadata batch exercised');assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),warmAttempts,'warm F5 cannot even attempt a storage download');
   // T3b: synthetic visibility lifecycle with actual fresh thread projection.
   const foregroundBefore=await group.evaluate(e=>{window.__t3bTiles=[...e.querySelectorAll('.media-tile')];window.__t3bImgs=window.__t3bTiles.map(t=>t.querySelector('img'));return window.__t3bImgs.map(i=>i.currentSrc||i.src)});
@@ -83,13 +84,13 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   await p.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))});
   msgs[0].body='Tin mới';trace('hidden-mutation');
   try{await p.evaluate(()=>window.fixtureWake());assert.equal(await p.locator('[data-live-message-id="'+seed+'"]').innerText().then(x=>x.includes('Tin mẫu')),true);
-  }finally{trace('resume-dispatch');await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));window.dispatchEvent(new Event('online'))})}
+  }finally{trace('resume-dispatch');await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));window.dispatchEvent(new Event('online'))});assert.equal(await p.evaluate(()=>window.fixtureSubscriptions()),0);unblockRestore()}
   try{await p.locator('[data-live-message-id="'+seed+'"]').getByText('Tin mới',{exact:true}).waitFor({timeout:15000})}catch(error){const dom=await p.evaluate(seed=>{const root=document.querySelector('#app'),node=document.querySelector('[data-live-message-id="'+seed+'"]');return {hidden:document.hidden,visibility:document.visibilityState,focused:document.hasFocus(),online:navigator.onLine,screen:root?.dataset.screen,rootHidden:root?.hidden,readStatus:root?.dataset.liveReadStatus,network:root?.dataset.sessionNetwork,openDialogs:document.querySelectorAll('dialog[open]').length,seedText:node?.innerText,cache:window.crmCacheStats?.()}},seed).catch(e=>({diagnosticError:String(e)}));console.error('T3b foreground timeout '+engine.name()+' '+JSON.stringify({rpcTrace,dom}));throw error}
-  await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});assert.equal(await p.evaluate(()=>window.fixtureSubscriptions()),1);assert.equal(rpcTrace.filter(x=>x.name==='v0_admin_read'&&x.kindArg==='thread'&&x.seedBody==='Tin mới').length,1,'one fresh thread read for early resume burst');
   const foregroundAfter=await group.evaluate(e=>{const ts=[...e.querySelectorAll('.media-tile')],imgs=ts.map(t=>t.querySelector('img'));return {sameTiles:ts.every((t,i)=>t===window.__t3bTiles[i]),sameImgs:imgs.every((t,i)=>t===window.__t3bImgs[i]),urls:imgs.map(i=>i.currentSrc||i.src),pixels:imgs.every(i=>i.complete&&i.naturalWidth>0&&i.naturalHeight>0)}});
   assert(foregroundAfter.sameTiles&&foregroundAfter.sameImgs&&foregroundAfter.pixels);assert.deepEqual(foregroundAfter.urls,foregroundBefore);assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),foregroundAttempts);
   const pre=await measure();assets[3].width_px=90;assets[3].height_px=160;await p.evaluate(()=>window.fixtureWake());await p.waitForTimeout(800);const post=await measure();assert(Math.max(...pre.flatMap((r,i)=>r.map((v,j)=>Math.abs(v-post[i][j]))))<=1);
   assert.equal(state.downloads,warm.downloads,'Realtime metadata-only refresh must not redownload');
   console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key)),foreground:{sameTiles:foregroundAfter.sameTiles,sameImgs:foregroundAfter.sameImgs,pixels:foregroundAfter.pixels,extraAttempts:0},layoutProof}));
- }finally{await browser.close()}
+ }finally{unblockRestore();await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});
