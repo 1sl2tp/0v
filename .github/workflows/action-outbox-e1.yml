@@ -2,7 +2,7 @@ name: ACTION-OUTBOX-01 isolated durable admission E1
 on:
   pull_request:
     branches: [main]
-    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-e1.yml', 'release-v13.312.html']
+    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-e1.yml', 'release-v13.313.html']
 permissions:
   contents: read
 jobs:

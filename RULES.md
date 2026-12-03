@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.312)
+## 00. Chỉ mục rule đang có hiệu lực (v13.313)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2417,3 +2417,7 @@ MEDIA-DRAFT-02 exact 3bc56ff API run 46318605011 job 141521214489: static shared
 
 ### UI-UNIFY-ROOT-01 E2–E8 — v13.312 candidate (03/12 VN)
 Base released v13.311 c8d7d8fe. Main/Layout owns directory-only quick navigation (Danh bạ / Công việc / Tiện ích); old Top retained until native evidence, no fixed overlay, no new writer. Hide footer in search/keyboard/chat/desktop/bill; reserve bottom as grid track and single safe-area padding. Token aliases for directory insets, contact selection, content rhythm, sample media gap, composer hitbox and Popup padding; default px values unchanged. No auth, outbox runtime, KB4 controller, SQL, ledger or cache changes. Browser audit measures list/footer continuity, 44px targets, no overlap, label fit, hit-test, modal lifecycle, search hide/restore; keep all prior assertions and thresholds (1px). E2–E8 full paint/style review and native acceptance still pending; do not label them complete from source checks alone. Candidate only, release requires exact 10 workflows and Pages proof. Three existing isolated gates get a one-version snapshot trigger; no extra workflow or paid resource.
+
+
+### UI-UNIFY-ROOT-01 E2–E7 — v13.313 candidate (03/12 VN)
+Base v13.312 main 6983e9e8, Pages 47004358574 verified. Prior audit repeatedCount=11: remove five superseded contact/message/meta/link declarations (four review groups plus identical gap); retain protected shell, Surface and accessibility overrides. Media and draft attachment tokens retain default dimensions. Bottom Tiện ích uses Popup-owned directory-bottom placement above reserved nav, Top fallback unchanged; add computed viewport containment/trigger clearance proof in existing browser audit. No new runtime writer, no SQL, ledger, auth, cache or KB4 changes. This is a bounded candidate, not complete native/visual acceptance; full exact 10 workflows and Pages proof required. Native user-approved after release.

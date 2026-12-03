@@ -454,6 +454,7 @@ function mediaParentProof(){
    await quick.getByRole('button',{name:'Tiện ích',exact:true}).click();
    const quickDialog=pg.getByRole('dialog',{name:'Tiện ích',exact:true});await quickDialog.waitFor({state:'visible'});
    assert.equal(await quick.getByRole('button',{name:'Tiện ích',exact:true}).getAttribute('aria-expanded'),'true');
+   const placement=await quickDialog.evaluate(d=>{const r=d.getBoundingClientRect(),n=document.querySelector('[data-mobile-nav]').getBoundingClientRect(),v=window.visualViewport;return {profile:d.dataset.directoryMenuPlacement,top:r.top,bottom:r.bottom,navTop:n.top,viewportTop:v?.offsetTop||0,scroll:d.scrollHeight,client:d.clientHeight}});assert(placement.profile==='bottom'&&placement.top>=placement.viewportTop-1&&placement.bottom<=placement.navTop+1&&placement.client>0,JSON.stringify(placement));console.log('UI-UNIFY-ROOT-01 bottom popup '+width+' PASS',JSON.stringify(placement));
    await pg.keyboard.press('Escape');await quickDialog.waitFor({state:'hidden'});
    await pg.waitForFunction(()=>document.querySelector('[data-mobile-nav] button[aria-haspopup=dialog]').getAttribute('aria-expanded')==='false');
    await pg.locator('#searchToggle').click();assert.equal(await quick.isVisible(),false);

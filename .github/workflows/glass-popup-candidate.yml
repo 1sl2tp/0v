@@ -2,7 +2,7 @@ name: GLASS-05 isolated PopupController paint candidate
 on:
   pull_request:
     branches: [main]
-    paths: ['staging/action-outbox-01/popup-glass-candidate.cjs','.github/workflows/glass-popup-candidate.yml', 'release-v13.312.html']
+    paths: ['staging/action-outbox-01/popup-glass-candidate.cjs','.github/workflows/glass-popup-candidate.yml', 'release-v13.313.html']
 permissions:
   contents: read
 jobs:
