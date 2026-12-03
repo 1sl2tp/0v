@@ -457,6 +457,8 @@ const root02Before=JSON.stringify(root02Old),root02Rows=root02.compare(root02Old
 result.checks.billRoot02Comparison=root02Rows.length===10&&root02Rows.find(x=>x.key==='memo').relation==='same'&&root02Rows.find(x=>x.key==='sending_bank').relation==='different'&&root02Rows.find(x=>x.key==='amount').relation==='review'&&JSON.stringify(root02Old)===root02Before&&!root02.valid({...root02Data,requests:2})&&!root02.valid({...root02Data,financial_action:true})&&!root02.valid({...root02Data,version:'v4'})&&!root02.valid({...root02Data,image_sha256:'invalid'})&&billAuditSrc.includes("client.functions.invoke('v0-bill-reader-root02',{body:{conversation_id:source.conversation_id,asset_id:r.asset_id}})")&&billAuditSrc.includes('root02Sources.clear();root02Results.clear()');
 result.pass=result.pass&&result.checks.billRoot02Comparison;
 
+const sddRules=fs.readFileSync(path.join(__dirname,'RULES.md'),'utf8'),sddAgents=fs.readFileSync(path.join(__dirname,'AGENTS.md'),'utf8'),sddEvidence=fs.readFileSync(path.join(__dirname,'CHANGE-CHECK.md'),'utf8');
+result.checks.sddRuleGate=[1,2,3,4,5,6].every(n=>sddRules.includes('- SDD-0'+n+':'))&&sddAgents.includes('SDD-01–06')&&sddRules.includes('https://github.com/github/spec-kit/')&&sddEvidence.includes('UI-NATIVE-SDD-01');result.pass=result.pass&&result.checks.sddRuleGate;
 console.log(JSON.stringify(result,null,2));process.exitCode=result.pass?0:1;
 
 result.checks.billFreshnessSource=billAuditSrc.includes('function auditRefreshAllowed()')&&billAuditSrc.includes('refreshAuditVisible()')&&billAuditSrc.includes('ScrollController.writeLocal(auditPanel,oldTop)')&&billAuditSrc.includes('Chưa xác định')&&billAuditSrc.includes('Tải dữ liệu lúc');result.pass=result.pass&&result.checks.billFreshnessSource;

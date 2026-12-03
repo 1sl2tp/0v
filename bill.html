@@ -1098,7 +1098,7 @@ html[data-floating] #app>[data-ui-slot~="conversation"] [data-ui-slot~="message"
  dialog[data-popup-parent][data-popup-level="2"]{--popup-cap:320px}
  dialog[data-popup-parent][data-popup-level="3"]{--popup-cap:360px}
  dialog[data-popup-parent][data-popup-level="4"]{--popup-cap:640px;--popup-pad:var(--gap-md)}
- dialog[data-popup-parent][data-directory-menu=true]{--popup-cap:300px;left:calc(var(--popup-left,0px) + var(--popup-width,100vw) - 12px - min(var(--popup-cap),max(0px,calc(var(--popup-width,100vw) - 24px))));right:auto;top:calc(var(--popup-top,0px) + min(52px,max(12px,calc(var(--popup-height,100dvh) - 100px))));transform:none;max-height:max(0px,calc(var(--popup-height,100dvh) - 64px));box-shadow:var(--paint-elevation)}
+ dialog[data-popup-parent][data-directory-menu=true]{--popup-cap:300px;left:calc(var(--popup-left,0px) + var(--popup-width,100vw) - 12px - min(var(--popup-cap),max(0px,calc(var(--popup-width,100vw) - 24px))));right:auto;--popup-safe-top:max(0px,calc(env(safe-area-inset-top,0px) - var(--popup-top,0px)));--popup-menu-offset:min(calc(52px + var(--popup-safe-top)),max(12px,calc(var(--popup-height,100dvh) - 100px)));top:calc(var(--popup-top,0px) + var(--popup-menu-offset));transform:none;max-height:max(0px,calc(var(--popup-height,100dvh) - var(--popup-menu-offset) - 12px));box-shadow:var(--paint-elevation)}
  /* Bottom quick-nav menu opens above the reserved footer; Top menu keeps its existing placement. */
  dialog[data-popup-parent][data-directory-menu-placement=bottom]{--directory-menu-clearance:calc(72px + max(var(--gap-xs),var(--safe-visible-bottom,0px),env(safe-area-inset-bottom,0px)));top:calc(var(--popup-top,0px) + var(--popup-height,100dvh) - var(--directory-menu-clearance));transform:translateY(-100%);max-height:max(0px,calc(var(--popup-height,100dvh) - var(--directory-menu-clearance) - var(--gap-md)))}
  dialog[data-popup-parent][data-popup-level]>:is(h3,strong,p){margin:0 0 var(--popup-gap);min-width:0;overflow-wrap:anywhere}
@@ -1701,7 +1701,7 @@ const Popup=(()=>{
   d.className=['sample-dialog',p.cls].filter(Boolean).join(' ');d.dataset.uiSlot=d.className;
   d.dataset.family='Popup';d.dataset.parentApi='Popup';d.dataset.familyStatus='DECLARED';d.dataset.popupParent='true';Surface.bind(d,p.glass);d.dataset.popupKind=p.kind;d.dataset.popupLevel=String(p.level);d.dataset.popupType=type;
   d.setAttribute('aria-label',title);
-  if(type!=='media'){const heading=document.createElement(type==='preview'?'strong':'h3');heading.dataset.family='Typography';heading.dataset.parentApi='Typography';heading.dataset.familyStatus='DECLARED';heading.dataset.typeRole='title';heading.textContent=title;d.append(heading)}
+  if(type!=='media'){const heading=document.createElement(type==='preview'?'strong':'h3');heading.dataset.family='Typography';heading.dataset.parentApi='Typography';heading.dataset.familyStatus='DECLARED';heading.dataset.typeRole='title';heading.textContent=title;if(profile==='directory'||profile==='directory-bottom'){heading.setAttribute('tabindex','-1');heading.setAttribute('autofocus','')}d.append(heading)}
   if(description){const node=document.createElement('p');node.dataset.family='Typography';node.dataset.parentApi='Typography';node.dataset.familyStatus='DECLARED';node.dataset.typeRole='detail';node.textContent=description;d.append(node)}
   for(const node of Array.isArray(content)?content:content?[content]:[])d.append(node);
   for(const action of actions){
@@ -1716,7 +1716,7 @@ const Popup=(()=>{
    }});d.append(button);
   }
   const close=Button.create({kind:type==='form'?'outline':'text',text:'Đóng',onClick:()=>PopupController.close(d)});
-  close.setAttribute('autofocus','');close.dataset.releaseReadonly='true';d.append(close);
+  if(profile!=='directory'&&profile!=='directory-bottom')close.setAttribute('autofocus','');close.dataset.releaseReadonly='true';d.append(close);
   return PopupController.open(d,onDispose)?d:null;
  }
  return Object.freeze({open,close:(d,result)=>PopupController.close(d,result),types});
