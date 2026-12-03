@@ -24,7 +24,7 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
  try{
   const context=await browser.newContext({viewport:{width:390,height:844}}),p=await context.newPage();
   const bytes=new Map(),assets=dims.map(([w,h],i)=>({id:id(i+1),message_id:message,conversation_id:room,owner_account_id:contact,kind:'image',mime_type:'image/png',storage_key:'fixture/photo-'+i+'.png',width_px:i===3?null:w,height_px:i===3?null:h,sort_index:i,deleted_at:null}));
-  const state={downloads:0,bytes:0,batch:0,info:0,hold:false,release:null};
+  const state={downloads:0,bytes:0,batch:0,info:0,hold:false,release:null,attempts:new Map(),failOnce:assets[0].storage_key,failed:0};
   const msgs=[{id:seed,conversation_id:room,sender_account_id:contact,body:'Tin mẫu',created_at:'2026-11-27T00:00:00Z'},{id:message,conversation_id:room,sender_account_id:contact,body:'',created_at:'2026-11-27T00:01:00Z'}];
   const rpc=async(n,a)=>{
    if(n==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
@@ -40,7 +40,7 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   await p.exposeFunction('__fixtureRPC',rpc);
   await p.exposeFunction('__fixtureMedia',()=>{throw Error('unexpected write')});
   await p.exposeFunction('__fixtureInfo',key=>{state.info++;return bytes.has(key)?{data:{metadata:{eTag:'fixture-'+key}}}:{error:{statusCode:'404'}}});
-  await p.exposeFunction('__fixtureDownload',async key=>{assert(bytes.has(key));const b=bytes.get(key);if(state.hold)await state.release;state.downloads++;state.bytes+=b.length;return [...b]});
+  await p.exposeFunction('__fixtureDownload',async key=>{assert(bytes.has(key));const b=bytes.get(key);state.attempts.set(key,(state.attempts.get(key)||0)+1);if(state.hold)await state.release;if(state.failOnce===key){state.failOnce=null;state.failed++;throw Error('controlled cold download failure')}state.downloads++;state.bytes+=b.length;return [...b]});
   await p.route('**/*',r=>['blob:','data:'].includes(new URL(r.request().url()).protocol)?r.continue():r.abort());
   await p.route('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js',r=>r.fulfill({contentType:'application/javascript',body:sdk}));
   await p.route(/^https:\/\/1sl2tp\.github\.io\/0v\/(?:\?.*)?$/,r=>r.fulfill({contentType:'text/html; charset=utf-8',body:html}));
@@ -53,14 +53,21 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const group=p.locator('[data-live-message-id="'+message+'"] [data-media-stable-frame=true]');
   await group.waitFor();const tiles=group.locator('.media-tile');
   const measure=()=>tiles.evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}));
-  const before=await measure();assert.equal(before.length,4);state.hold=false;release();
+  const before=await measure();assert.equal(before.length,4);
+  // Hold actual cold I/O until the visible runtime exposes a pending phase; do not infer it from a placeholder alone.
+  let pending;try{await group.locator('[data-image-state=loading][data-image-phase=network], [data-image-state=loading][data-image-phase=shared]').first().waitFor({state:'visible',timeout:15000});pending=await tiles.evaluateAll(es=>es.map(e=>({state:e.dataset.imageState,phase:e.dataset.imagePhase,status:e.querySelector('[data-fixed-image-status]')?.textContent,ready:!!e.querySelector('img')?.naturalWidth})));assert(pending.some(x=>x.state==='loading'&&['network','shared'].includes(x.phase)&&!x.ready&&x.status));assert.equal(state.downloads,0);assert(state.attempts.size>=1&&state.attempts.size<=2,'bounded active cold requests');}finally{state.hold=false;release()}
+  await group.locator('[data-image-state=error]').waitFor({state:'visible'});await group.locator('[data-image-state=ready]').nth(2).waitFor({state:'attached'});
+  const failed=await group.locator('[data-image-state=error]').evaluate(e=>({phase:e.dataset.imagePhase,busy:e.getAttribute('aria-busy'),status:e.querySelector('[data-fixed-image-status]')?.textContent}));assert.deepEqual(failed,{phase:'error',busy:'false',status:'Thử lại'});assert.equal(state.failed,1);
+  const failedGeometry=await measure();assert(Math.max(...before.flatMap((r,i)=>r.slice(2).map((v,j)=>Math.abs(v-failedGeometry[i][j+2]))))<=1);
+  await group.locator('[data-image-state=error]').click();
   await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  const pixels=await tiles.evaluateAll(es=>es.map(e=>({ready:e.dataset.imageState==='ready',width:e.querySelector('img')?.naturalWidth||0,height:e.querySelector('img')?.naturalHeight||0,statusHidden:e.querySelector('[data-fixed-image-status]')?.hidden})));assert(pixels.every(x=>x.ready&&x.width>0&&x.height>0&&x.statusHidden));assert.deepEqual(assets.map(a=>state.attempts.get(a.storage_key)),[2,1,1,1]);
   const after=await measure();assert(Math.max(...before.flatMap((r,i)=>r.slice(2).map((v,j)=>Math.abs(v-after[i][j+2]))))<=1);
   await p.waitForFunction(()=>window.crmCacheStats().durableWrites>=4,{},{timeout:30000});
-  const warm={...state};await p.reload();await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
-  const f5=await p.evaluate(()=>window.crmCacheStats());assert.equal(f5.downloads,0);assert.equal(f5.downloadBytes,0);assert(f5.durableHits>=4);assert(state.batch>warm.batch,'default metadata batch exercised');
+  const warm={...state};const warmAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);await p.reload();await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  const f5=await p.evaluate(()=>window.crmCacheStats());assert.equal(f5.downloads,0);assert.equal(f5.downloadBytes,0);assert(f5.durableHits>=4);assert(state.batch>warm.batch,'default metadata batch exercised');assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),warmAttempts,'warm F5 cannot even attempt a storage download');
   const pre=await measure();assets[3].width_px=90;assets[3].height_px=160;await p.evaluate(()=>window.fixtureWake());await p.waitForTimeout(800);const post=await measure();assert(Math.max(...pre.flatMap((r,i)=>r.map((v,j)=>Math.abs(v-post[i][j]))))<=1);
   assert.equal(state.downloads,warm.downloads,'Realtime metadata-only refresh must not redownload');
-  console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true}));
+  console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key))}));
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});
