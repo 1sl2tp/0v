@@ -2452,3 +2452,7 @@ Nguồn: https://github.com/github/spec-kit/blob/main/docs/reference/agentic-sdd
 
 ### LIVE-RESUME-01–03 — early authorized restore wake (v13.316 candidate)
 A visible foreground/pageshow/online event during authorized chat restore before live sync owner starts retains one scope-bound wake intent. Consume only matching scope on owner startup through existing wakeLiveSync; clear on stop/revoke/account change; do not add timers, unconditional initial read, or change media/keyboard/auth/financial policy. Native and exact CI pending.
+
+
+### MOBILE-GLASS-05/06 — opaque chat G1 face (v13.316 candidate)
+- Supersedes gradient-only G1 chat paint: root mobile face uses opaque paper, Top directory gradient override retained, G2 popup uses independent original gradient token. Existing accessibility flat overrides both; no new layers, shadow, blur default, geometry or KB4 changes. Exact API phase evidence 47126129749 background-only solid meets existing gates while popup-only solid does not. Preserve original timing, samples, geometry, contrast and previous controls. Native and exact new CI pending.
