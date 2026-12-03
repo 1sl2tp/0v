@@ -118,6 +118,27 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const pre=await measure();assets[3].width_px=90;assets[3].height_px=160;await p.evaluate(()=>window.fixtureWake());await p.waitForTimeout(800);const post=await measure();assert(Math.max(...pre.flatMap((r,i)=>r.map((v,j)=>Math.abs(v-post[i][j]))))<=1);
   assert.equal(state.downloads,warm.downloads,'Realtime metadata-only refresh must not redownload');
   await p.locator('.conversation .panel-head [data-go=contacts]').click();await p.locator('#contacts').getByText(name,{exact:true}).waitFor();await p.locator('#contacts').getByText(name,{exact:true}).click();await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});await p.waitForFunction(()=>{const r=window.__instantReport();return r?.label==='tap'&&r.tapToTextMs!==null&&r.tapToFirstImageMs!==null});const warmInstant=await p.evaluate(()=>window.__instantReport());console.log('CACHE-INSTANT-ROOT-01 E1 warm-return '+engine.name()+' '+JSON.stringify(warmInstant));
+  // E2b: migrate existing bytes only in the disposable browser, with a real second tab blocking upgrade.
+  const attemptsBeforeUpgrade=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);
+  await p.goto(origin+'?medialab=1');
+  const blocker=await context.newPage();
+  await blocker.route(origin+'?migration-blocker=1',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>fixture blocker</title>'}));
+  await blocker.goto(origin+'?migration-blocker=1');
+  await blocker.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open('0v-image-cache-v1',1);r.onerror=()=>reject(r.error);r.onsuccess=()=>{window.__oldCache=r.result;resolve()}}));
+  await p.evaluate(()=>{window.__migrationBlocked=false;window.__migration=new Promise((resolve,reject)=>{const r=indexedDB.open('0v-image-cache-v1',2);r.onblocked=()=>window.__migrationBlocked=true;r.onerror=()=>reject(r.error);r.onupgradeneeded=()=>r.transaction.objectStore('images').createIndex('cache-eviction-v2',['expires','at','size']);r.onsuccess=()=>{r.result.close();resolve(true)}})});
+  await p.waitForFunction(()=>window.__migrationBlocked);
+  await blocker.close();
+  assert(await p.evaluate(()=>window.__migration));
+  const migration=await p.evaluate(async()=>{const name='0v-image-cache-v1',open=version=>new Promise((resolve,reject)=>{const r=version?indexedDB.open(name,version):indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});let legacyError;try{const old=await open(1);old.close()}catch(e){legacyError=e.name}const db=await open();const result=await new Promise((resolve,reject)=>{const tx=db.transaction('images','readonly'),s=tx.objectStore('images'),r=s.count();tx.oncomplete=()=>resolve({count:r.result,index:s.indexNames.contains('cache-eviction-v2'),version:db.version,legacyError});tx.onerror=()=>reject(tx.error)});db.close();return result});
+  assert(migration.version===2&&migration.index&&migration.count>=5&&migration.legacyError==='VersionError',JSON.stringify(migration));
+  await p.goto(origin+'?live=1&cachecheck=1');
+  await p.waitForFunction(()=>window.crmCacheStats?.().evictionKeyScans>=1);
+  if(!await group.isVisible())await p.locator('#contacts').getByText(name,{exact:true}).click();
+  await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  await p.waitForFunction(()=>window.crmCacheStats().packageWrites>=1,{},{timeout:30000});
+  const indexed=await p.evaluate(()=>window.crmCacheStats());
+  assert(indexed.evictionKeyScans>=2&&!(indexed.evictionFullScans>0),JSON.stringify(indexed));assert.equal(indexed.downloads,0);assert.equal(indexed.downloadBytes,0);assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),attemptsBeforeUpgrade);
+  console.log('CACHE-INSTANT-ROOT-01 E2b indexed compatibility '+engine.name()+' '+JSON.stringify({migration,keyScans:indexed.evictionKeyScans,fullScans:indexed.evictionFullScans||0,downloads:indexed.downloads,bytes:indexed.downloadBytes}));
   console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key)),foreground:{sameTiles:foregroundAfter.sameTiles,sameImgs:foregroundAfter.sameImgs,pixels:foregroundAfter.pixels,extraAttempts:0},layoutProof}));
  }finally{unblockRestore();await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});
