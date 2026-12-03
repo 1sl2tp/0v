@@ -91,13 +91,18 @@ const sdk='('+function(c){
   const f5Attempt=(await calls()).at(-1);assert.equal(await page.evaluate(()=>fixture.commits),3);
   await page.reload();
   await page.waitForFunction(room=>document.querySelector('#app')?.dataset.screen==='chat'&&document.querySelector('#messages')?.dataset.liveRoom===room&&!document.querySelector('#composer')?.inert,rooms[0]);
-  await page.getByText(/Lệnh gửi trước chưa xác nhận/).waitFor();
-  assert.equal((await calls()).length,0,'reload must never auto-send');
-  await draft.fill(f5Body);await submit();await page.waitForFunction(()=>window.fixture.sends.length===1&&document.querySelector('#composer .send')?.getAttribute('aria-busy')!=='true');
-  assert.deepEqual((await calls())[0],f5Attempt);assert.equal(await page.evaluate(()=>fixture.commits),3);
-  await page.waitForFunction(body=>[...document.querySelectorAll('[data-live-message-id]')].filter(e=>e.textContent.includes(body)).length===1,f5Body);
-  console.log('ACTION-ONCE-01 F5 '+engine.name()+' PASS: exact key, zero automatic send, one canonical bubble');
-  const other=await context.newPage();try{
+  await page.waitForFunction(key=>Object.values(JSON.parse(localStorage.getItem('0v.action.text.v1')||'{}')).some(r=>r.key===key&&r.retiredScope&&r.ackAt===null),f5Attempt.p_client_id);
+   assert.equal((await calls()).length,0,'reload must never auto-send');
+   assert.equal(await page.getByRole('button',{name:'Bỏ lệnh cũ',exact:true}).count(),0);
+   assert.equal(await page.getByRole('button',{name:'Kiểm tra lệnh trước',exact:true}).count(),0);
+   await draft.fill(f5Body);await submit();await page.getByText(/Lệnh này đã được bỏ/).waitFor();
+   assert.equal((await calls()).length,0,'retired payload must not replay');
+   await draft.fill('Tin mới sau F5');assert(await send.isEnabled(),'new draft must be sendable');await submit();
+   await page.waitForFunction(()=>window.fixture.sends.length===1&&document.querySelector('#draft').value==='');
+   const newAttempt=(await calls())[0];assert.equal(newAttempt.p_contact_id,ids[0]);assert.equal(newAttempt.p_body,'Tin mới sau F5');assert.notEqual(newAttempt.p_client_id,f5Attempt.p_client_id);assert.equal(await page.evaluate(()=>fixture.commits),4);
+   await page.waitForFunction(body=>[...document.querySelectorAll('[data-live-message-id]')].filter(e=>e.textContent.includes(body)).length===1,f5Body);
+   console.log('ACTION-ONCE-01 F5 '+engine.name()+' PASS: retired exact key, no replay, new text sent, one old canonical bubble');
+   const other=await context.newPage();try{
    await install(other);await other.goto('https://1sl2tp.github.io/0v/?live=1');
    await other.locator('#contacts').getByText(names[0],{exact:true}).click();
    await other.waitForFunction(room=>document.querySelector('#app')?.dataset.screen==='chat'&&document.querySelector('#messages')?.dataset.liveRoom===room&&!document.querySelector('#composer')?.inert,rooms[0]);
@@ -109,9 +114,9 @@ const sdk='('+function(c){
    await page.evaluate(()=>fixture.release());await page.getByText(/Chưa xác nhận gửi/).waitFor();
    await other.getByRole('button',{name:'Gửi tin nhắn',exact:true}).click();
    await other.waitForFunction(()=>fixture.sends.length===1&&document.querySelector('#composer .send')?.getAttribute('aria-busy')!=='true');
-   assert.deepEqual(await other.evaluate(()=>fixture.sends[0]),tabAttempt);assert.equal(await other.evaluate(()=>fixture.commits),4);
+   assert.deepEqual(await other.evaluate(()=>fixture.sends[0]),tabAttempt);assert.equal(await other.evaluate(()=>fixture.commits),5);
    await other.waitForFunction(body=>[...document.querySelectorAll('[data-live-message-id]')].filter(e=>e.textContent.includes(body)).length===1,tabBody);
   }finally{await other.close()}
-  console.log('ACTION-ONCE-01 E2a '+engine.name()+' PASS: F5 replay same key, two same-context tabs single flight + same-key retry, no automatic sends, one canonical message after ACK, 0 production calls');
+  console.log('ACTION-ONCE-01 E2a '+engine.name()+' PASS: F5 retire old key, two same-context tabs single flight + same-key retry, no automatic sends, one canonical message after ACK, 0 production calls');
  }finally{await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});

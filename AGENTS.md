@@ -8,3 +8,6 @@ For interaction/state changes also read [references/ADOBE-SOURCES.md](references
 
 ## Tiến trình hoàn thiện
 Khi thực hiện nhiệm vụ hoàn thiện hoặc người dùng nói làm tiếp, đọc [ROADMAP.md](ROADMAP.md), thực hiện bước đang chạy theo ROADMAP-01–04, ghi tiến độ và bằng chứng cùng PR. Không mở thêm bài toán ngoài tiến trình nếu không có lý do ghi rõ. Không xem CI là nghiệm thu thiết bị.
+
+## Spec-Driven Development bắt buộc
+Áp dụng SDD-01–06 trong RULES.md cho mọi thay đổi. Đọc nguồn GitHub Spec Kit được dẫn trong rule; ghi spec, clarify, plan, checklist, tasks, analyze, implementation/verification, evidence tại CHANGE-CHECK.md hoặc tài liệu liên kết trước/cùng patch. Không tự ghi PASS, không tạo luật cạnh tranh với RULES.md. Với lỗi giao diện từ ảnh thực tế, giữ native PENDING cho tới khi có nghiệm thu thiết bị.

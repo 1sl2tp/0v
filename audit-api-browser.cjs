@@ -439,7 +439,7 @@ function mediaParentProof(){
 
    const group=pg.locator('#directoryGroupButton'),menu=pg.getByRole('dialog',{name:'Nhóm danh bạ',exact:true});
    for(const label of ['KH','CM','Bạn bè','Khác','NCC','NV','Nhóm']){
-     await group.click();await menu.waitFor({state:'visible'});await menu.getByRole('button',{name:label,exact:true}).click();await menu.waitFor({state:'hidden'});
+     await group.click();await menu.waitFor({state:'visible'});const menuProof=await menu.evaluate(d=>{const r=d.getBoundingClientRect(),v=window.visualViewport;return {top:r.top,bottom:r.bottom,viewportTop:v?.offsetTop||0,viewportHeight:v?.height||innerHeight,focus:document.activeElement===d.querySelector('h3'),closeAutofocus:d.querySelector('button:last-child').hasAttribute('autofocus')}});assert(menuProof.focus&&!menuProof.closeAutofocus&&menuProof.top>=menuProof.viewportTop+12-1&&menuProof.bottom<=menuProof.viewportTop+menuProof.viewportHeight-12+1,JSON.stringify(menuProof));await menu.getByRole('button',{name:label,exact:true}).click();await menu.waitFor({state:'hidden'});
      await pg.waitForFunction(label=>document.querySelector('#directoryGroupButton')?.dataset.selectedGroup===label,label);
      assert.equal(await group.getAttribute('aria-pressed'),'true');assert.equal(await group.textContent(),label);
      assert.equal(await pg.locator('[data-filter][aria-pressed=true]').count(),1);

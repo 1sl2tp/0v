@@ -76,18 +76,21 @@ function authority({withFile=false}={}){
   const choose=async()=>{const [picker]=await Promise.all([p.waitForEvent('filechooser'),p.locator('#mediaBtn').click()]);await picker.setFiles(files);await p.waitForFunction(()=>document.querySelectorAll('[data-draft-media] .draft-media-item').length===2&&document.querySelector('#composer').dataset.mediaPending==='false')};
   const send=p.getByRole('button',{name:'Gửi tin nhắn',exact:true}),draft=p.locator('#draft');
   await draft.fill(caption);await choose();await send.click();await p.getByText(/Chưa xác nhận gửi ảnh/).waitFor();assert.equal(server.state.commits,1);assert.deepEqual(server.state.calls,['prepare','upload','upload','finish']);const ticket=structuredClone(server.state.ticket);
-  await p.reload();await ready(p);await p.getByText(/Ảnh trước chưa xác nhận/).waitFor();await p.getByRole('button',{name:'Kiểm tra lệnh trước',exact:true}).waitFor();assert.equal(server.state.calls.length,4,'reload must not upload or send');
-  await choose();await draft.fill('Caption sai');await send.click();await p.getByText(/Ảnh trước chưa xác nhận/).waitFor();await p.getByRole('button',{name:'Kiểm tra lệnh trước',exact:true}).waitFor();assert.equal(server.state.calls.length,4);
-  await draft.fill(caption);await send.click();await p.waitForFunction(()=>document.querySelector('#draft').value===''&&document.querySelectorAll('[data-draft-media] .draft-media-item').length===0);
-  assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','finish','prepare','finish']);assert.equal(server.state.commits,1);
-  await canonical(p);await p.evaluate(()=>{fixtureWake();fixtureWake();fixtureWake()});await canonical(p);
-  await p.reload();await ready(p);await canonical(p);assert.equal(server.state.calls.length,6);
-  // A second *independent* storage partition can read the one canonical server result.
+  await p.reload();await ready(p);
+   await p.waitForFunction(key=>Object.values(JSON.parse(localStorage.getItem('0v.action.text.v1')||'{}')).some(r=>r.key===key&&r.retiredScope&&r.ackAt===null),ticket.client_id);
+   assert.equal(await p.getByRole('button',{name:'Bỏ lệnh cũ',exact:true}).count(),0);assert.equal(await p.getByRole('button',{name:'Kiểm tra lệnh trước',exact:true}).count(),0);
+   assert.equal(server.state.calls.length,4,'reload must not upload or send');
+   await choose();await draft.fill(caption);await send.click();await p.getByText(/Lệnh này đã được bỏ/).waitFor();
+   assert.deepEqual(server.state.ticket,ticket);assert.deepEqual(server.state.calls,['prepare','upload','upload','finish']);assert.equal(server.state.commits,1);
+   await draft.fill('Caption mới');assert(await send.isEnabled());assert.equal(server.state.calls.length,4);
+   await canonical(p);await p.evaluate(()=>{fixtureWake();fixtureWake();fixtureWake()});await canonical(p);
+   await p.reload();await ready(p);await canonical(p);assert.equal(server.state.calls.length,4);
+   // A second *independent* storage partition can read the one canonical server result.
   // This is read/reconciliation proof, not a claim that independently generated send IDs are the same intent.
   const independent=await browser.newContext({viewport:{width:390,height:844}});try{
-   const b=await independent.newPage();await install(b);await b.goto(origin+'?live=1');await open(b);await canonical(b);assert.equal(await b.evaluate(()=>localStorage.getItem('0v.action.text.v1')),null);assert.equal(server.state.calls.length,6);
+   const b=await independent.newPage();await install(b);await b.goto(origin+'?live=1');await open(b);await canonical(b);assert.equal(await b.evaluate(()=>localStorage.getItem('0v.action.text.v1')),null);assert.equal(server.state.calls.length,4);
   }finally{await independent.close()}
-  console.log('ACTION-ONCE-01 E2c media '+engine.name()+' PASS: real picker 2 images, committed lost finish, F5 zero send, wrong caption blocked, exact client/asset IDs, 2 uploads total, 1 canonical row after ACK/Realtime/F5, independent read, 0 production calls');
+  console.log('ACTION-ONCE-01 E2c media '+engine.name()+' PASS: real picker 2 images, committed lost finish, F5 zero send, exact retired payload blocked, new draft enabled, 2 uploads total, 1 canonical row after ACK/Realtime/F5, independent read, 0 production calls');
 
   // E3b: independent browser contexts use a test-only server intent port, which
   // delegates the exact existing prepare/upload/finish fixture. No localStorage
