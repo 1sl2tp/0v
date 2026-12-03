@@ -2,7 +2,7 @@ name: ACTION-OUTBOX-01 isolated real Auth AAL2
 on:
   pull_request:
     branches: [main]
-    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-auth.yml']
+    paths: ['staging/action-outbox-01/**','.github/workflows/action-outbox-auth.yml', 'release-v13.312.html']
 permissions:
   contents: read
 jobs:
