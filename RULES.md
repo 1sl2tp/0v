@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.313)
+## 00. Chỉ mục rule đang có hiệu lực (v13.314)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2421,3 +2421,12 @@ Base released v13.311 c8d7d8fe. Main/Layout owns directory-only quick navigation
 
 ### UI-UNIFY-ROOT-01 E2–E7 — v13.313 candidate (03/12 VN)
 Base v13.312 main 6983e9e8, Pages 47004358574 verified. Prior audit repeatedCount=11: remove five superseded contact/message/meta/link declarations (four review groups plus identical gap); retain protected shell, Surface and accessibility overrides. Media and draft attachment tokens retain default dimensions. Bottom Tiện ích uses Popup-owned directory-bottom placement above reserved nav, Top fallback unchanged; add computed viewport containment/trigger clearance proof in existing browser audit. No new runtime writer, no SQL, ledger, auth, cache or KB4 changes. This is a bounded candidate, not complete native/visual acceptance; full exact 10 workflows and Pages proof required. Native user-approved after release.
+
+
+### MEDIA-DRAFT-RECOVERY-02 — v13.314 candidate (03/12 VN)
+
+- Generic/empty native picker MIME: recognize still JPEG/PNG/HEIC bytes, use bounded image load fallback, report specific rejection; keep existing source and owner caps.
+- Only fresh command in the current exclusive lease may be abandoned before first commit-capable dispatch. Prior/uncertain commands never expire, are not erased by deleting a draft, and require exact positive owner proof. No automatic resend, no writer change.
+- Native acceptance pending; protect KB4, cache, SQL, sổ thu, no Outbox activation. Exact 10 CI gates before release.
+
+- Explicit user action “Bỏ lệnh cũ” retires the exact unknown legacy command under the shared contact lease, preserving salted metadata and asset IDs without synthetic ACK; never resend retired payload, never delete server message. Fresh distinct draft allowed. Ordinary upload failures retain exact-key retry. Older open app versions must be reloaded; no server-side cancellation is implied.

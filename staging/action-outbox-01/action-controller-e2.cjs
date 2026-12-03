@@ -5,7 +5,7 @@ const html=fs.readFileSync('index.html','utf8');
 const start=html.indexOf('const ActionController=(()=>{'),end=html.indexOf('\nconst MediaController={',start);
 assert.ok(start>=0&&end>start);
 let source=html.slice(start,end);
-const anchor=' return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,reconcileLegacy});';
+const anchor=' return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,pendingRecord,reconcileLegacy,retireLegacy});';
 assert.equal(source.split(anchor).length,2);
 source=source.replace(anchor,`
  const outboxPayload=({room,body,assets})=>assets.length?JSON.stringify(['media-v1',room,body,assets.map(x=>[x.sha256,x.blob.size,x.blob.type,x.width,x.height])]):body;
@@ -54,6 +54,6 @@ source=source.replace(anchor,`
   }));
  }
 
- return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,reconcileLegacy,admitOutbox,acknowledgeOutbox});
+ return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,pendingRecord,reconcileLegacy,retireLegacy,admitOutbox,acknowledgeOutbox});
  `);
 module.exports=source+'\nwindow.ActionController=ActionController;';
