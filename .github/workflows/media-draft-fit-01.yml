@@ -5,7 +5,7 @@ on:
     paths: ['index.html','tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml']
   pull_request:
     branches: [main]
-    paths: ['tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml','release-v13.316.html']
+    paths: ['tests/media-draft-fit-browser.cjs','.github/workflows/media-draft-fit-01.yml','release-v13.317.html']
 permissions:
   contents: read
 jobs:
