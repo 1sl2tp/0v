@@ -1233,7 +1233,7 @@ const ActionController=(()=>{
  const hex=/^[a-f0-9]{64}$/,commandKey=/^0v:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  const assetId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  const assetIdsOK=ids=>Array.isArray(ids)&&ids.length>=1&&ids.length<=8&&ids.every(id=>typeof id==='string'&&assetId.test(id))&&new Set(ids).size===ids.length;
- const recordOK=r=>r&&typeof r==='object'&&commandKey.test(r.key)&&typeof r.salt==='string'&&r.salt.length===36&&hex.test(r.fingerprint)&&Number.isFinite(r.at)&&r.at>0&&(r.ackAt===null||(Number.isFinite(r.ackAt)&&r.ackAt>=r.at))&&(r.assetIds===undefined||assetIdsOK(r.assetIds));
+ const recordOK=r=>r&&typeof r==='object'&&commandKey.test(r.key)&&typeof r.salt==='string'&&r.salt.length===36&&hex.test(r.fingerprint)&&Number.isFinite(r.at)&&r.at>0&&(r.ackAt===null||(Number.isFinite(r.ackAt)&&r.ackAt>=r.at))&&(r.assetIds===undefined||assetIdsOK(r.assetIds))&&(r.retiredScope===undefined?r.retiredAt===undefined:hex.test(r.retiredScope)&&r.ackAt===null&&Number.isFinite(r.retiredAt)&&r.retiredAt>=r.at);
  function readJournal(storage){
   const raw=storage.getItem(journalName);if(raw===null)return {};
   const records=JSON.parse(raw);
@@ -1243,10 +1243,28 @@ const ActionController=(()=>{
  const env=()=>({storage:globalThis.localStorage,locks:globalThis.navigator?.locks,crypto:globalThis.crypto,now:Date.now});
  async function digest(crypto,value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),v=>v.toString(16).padStart(2,'0')).join('')}
  async function scopeKey(e,account,contact){return digest(e.crypto,JSON.stringify(['0v-text-v1',account,contact]))}
- async function pendingKind(account,contact,e=env()){
+ async function pendingRecord(account,contact,e=env()){
   if(!e.storage||!e.crypto?.subtle)return null;
   const k=await scopeKey(e,account,contact),r=readJournal(e.storage)[k];
-  return r?.ackAt===null?(r.assetIds?'media':'text'):null;
+  return r?.ackAt===null&&!r.retiredScope?{key:r.key,kind:r.assetIds?'media':'text'}:null;
+ }
+ async function pendingKind(account,contact,e=env()){return (await pendingRecord(account,contact,e))?.kind||null}
+ // Explicitly stop local retries, NOT a server cancellation or a synthetic ACK.
+ // Move the exact unknown command to an immutable metadata tombstone in one write.
+ async function retireLegacy({account,contact,key,valid},e=env()){
+  if(!e.storage||!e.locks?.request||!e.crypto?.subtle||!commandKey.test(key||'')||!valid())return {status:'held'};
+  const k=await scopeKey(e,account,contact),archive=await digest(e.crypto,JSON.stringify(['0v-retired-v1',k,key]));
+  return e.locks.request(journalName+':'+k,{mode:'exclusive',ifAvailable:true},async lock=>{
+   if(!lock)return {status:'busy'};
+   return e.locks.request(journalName,{mode:'exclusive'},()=>{
+    if(!valid())return {status:'held'};
+    const records=readJournal(e.storage),old=records[k];
+    if(records[archive]?.key===key&&records[archive]?.retiredScope===k)return {status:'retired',key};
+    if(!old||old.key!==key||old.ackAt!==null||old.retiredScope||old.outboxV2===true||records[archive])return {status:'held'};
+    records[archive]={...old,retiredScope:k,retiredAt:Math.max(old.at,e.now())};delete records[k];
+    e.storage.setItem(journalName,JSON.stringify(records));return {status:'retired',key};
+   });
+  });
  }
  async function textPending(account,contact,e=env()){return (await pendingKind(account,contact,e))==='text'}
  async function runMedia({account,contact,room,body,images,priorKey=null,priorAt=null,valid,sessionValid},execute,e=env()){
@@ -1271,6 +1289,10 @@ const ActionController=(()=>{
     const fingerprint=await digest(e.crypto,JSON.stringify([salt,body]));
     if(!valid())return {status:'stale'};
     const now=e.now(),same=!!old&&old.fingerprint===fingerprint&&(old.assetIds?.length||0)===assetCount;
+    for(const retired of Object.values(records).filter(r=>r.retiredScope===k)){
+     if(priorKey===retired.key||((retired.assetIds?.length||0)===assetCount&&await digest(e.crypto,JSON.stringify([retired.salt,body]))===retired.fingerprint))return {status:'abandoned'};
+    }
+    if(!valid())return {status:'stale'};
     if(old&&old.ackAt===null){
      if(!same||(priorKey&&priorKey!==old.key))return {status:'conflict'};
      return {command:old};
@@ -1341,7 +1363,7 @@ const ActionController=(()=>{
    });
   });
  }
- return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,reconcileLegacy});
+ return Object.freeze({claim,busy,release,runText,runMedia,textPending,pendingKind,pendingRecord,reconcileLegacy,retireLegacy});
 })();
 const MediaController={
  // C1 planner: deterministic, geometry-only. DOM projection remains separately gated.
@@ -3851,7 +3873,37 @@ function mountLiveChat(root){
  function showPendingRecovery(owner,row,kind){
   if(scope!==owner||selected!==row.id)return;
   setSendStatus(kind==='media'?'Ảnh trước chưa xác nhận. Kiểm tra lệnh trước để mở khóa; không tự gửi lại.':'Lệnh gửi trước chưa xác nhận. Kiểm tra lệnh trước; không tự gửi lại.');
-  const button=Button.create({kind:'text',text:'Kiểm tra lệnh trước',onClick:()=>void recoverPending(owner,row,button)});button.type='button';sendStatus.append(document.createTextNode(' '),button);
+  const button=Button.create({kind:'text',text:'Kiểm tra lệnh trước',onClick:()=>void recoverPending(owner,row,button)});button.type='button';appendPendingActions(owner,row,button);
+ }
+ function appendPendingActions(owner,row,check){
+  const route=navigationEpoch,room=row.conversationId;
+  const valid=()=>scope===owner&&owner.approved&&selected===row.id&&active===row.id&&root.dataset.screen==='chat'&&!navigationPending&&navigationEpoch===route&&rows.some(r=>r.id===row.id&&r.conversationId===room);
+  let key=null;
+  const discard=Button.create({kind:'text',text:'Bỏ lệnh cũ',onClick:()=>void discardPending(owner,row,key,valid,discard)});
+  discard.type='button';discard.disabled=true;
+  sendStatus.append(document.createTextNode(' '),discard);sendStatus.append(document.createTextNode(' '),check);
+  void ActionController.pendingRecord(owner.accountId,row.id).then(r=>{if(valid()&&r){key=r.key;discard.disabled=false}}).catch(()=>{});
+ }
+ async function discardPending(owner,row,key,valid,button){
+  if(sending||!key||!valid()||button.disabled)return;
+  const id=row.id,lease=ActionController.claim(owner,'recover:'+id);if(!lease)return;
+  button.disabled=true;
+  try{
+   const result=await ActionController.retireLegacy({account:owner.accountId,contact:id,key,valid});
+   if(scope!==owner)return;
+   if(result.status!=='retired'){if(valid()){setSendStatus(result.status==='busy'?'Lệnh đang xử lý ở phiên khác. Chưa bỏ.':'Lệnh đã đổi hoặc không thể bỏ an toàn.');const check=Button.create({kind:'text',text:'Kiểm tra lệnh trước',onClick:()=>void recoverPending(owner,row,check)});appendPendingActions(owner,row,check)}return}
+   const media=mediaPending.get(id),oldText=pending.get(id);
+   if(media?.client_id===key){mediaPending.delete(id);for(const item of media.items)DraftMedia.remove(id,item.key)}
+   if(oldText?.key===key){pending.delete(id);liveDirectoryHints.delete(id);renderDirectory()}
+   const priorBody=media?.client_id===key?media.body:oldText?.key===key?oldText.body:null;
+   if(priorBody!==null&&!DraftMedia.list(id).length&&Input.commitMessage(selected===id?draft.value:drafts.get(id)||'').text===priorBody){drafts.delete(id);if(selected===id&&draftOwner?.session===owner&&draftOwner.contact===id)draft.value=''}
+   if(valid()){
+    if(oldText?.key===key){const snapshot=getLiveSnapshot(owner,row.conversationId);if(snapshot)renderLiveSnapshot(snapshot,row,owner,choice,{preserve:true})}
+    updateComposer();setSendStatus('Đã bỏ lệnh cũ trên thiết bị này. Không tự gửi lại. Tin đã đến máy chủ vẫn được giữ.');
+   }
+   wakeLiveSync(owner,0);
+  }catch{if(valid()){setSendStatus('Chưa bỏ được lệnh cũ. Bản nháp vẫn được giữ.');const check=Button.create({kind:'text',text:'Kiểm tra lệnh trước',onClick:()=>void recoverPending(owner,row,check)});appendPendingActions(owner,row,check)}}
+  finally{ActionController.release(lease);button.disabled=false}
  }
  async function recoverPending(owner,row,button){
   if(sending||scope!==owner||selected!==row.id||!owner.approved||navigationPending)return;
@@ -3868,8 +3920,8 @@ function mountLiveChat(root){
      if(pending.get(row.id)?.key===result.key)pending.delete(row.id);
     }
     updateComposer();setSendStatus(result.status==='confirmed'?'Đã đối chiếu lệnh trước. Có thể gửi tin mới.':'Không còn khóa lệnh cũ. Kiểm tra lại bản nháp.');wakeLiveSync(owner,0);
-   }else{setSendStatus(result.status==='busy'?'Lệnh trước đang được xử lý ở phiên khác.':'Chưa có bằng chứng lệnh trước đã hoàn thành. Giữ bản nháp; không tự gửi lại.');button.disabled=false;sendStatus.append(document.createTextNode(' '),button)}
-  }catch{if(valid()){setSendStatus('Chưa đối chiếu được lệnh trước. Giữ bản nháp; thử lại khi có mạng.');button.disabled=false;sendStatus.append(document.createTextNode(' '),button)}}
+   }else{setSendStatus(result.status==='busy'?'Lệnh trước đang được xử lý ở phiên khác.':'Chưa có bằng chứng lệnh trước đã hoàn thành. Giữ bản nháp; không tự gửi lại.');button.disabled=false;appendPendingActions(owner,row,button)}
+  }catch{if(valid()){setSendStatus('Chưa đối chiếu được lệnh trước. Giữ bản nháp; thử lại khi có mạng.');button.disabled=false;appendPendingActions(owner,row,button)}}
   finally{ActionController.release(lease);button.disabled=false}
  }
 
@@ -4196,7 +4248,7 @@ function mountLiveChat(root){
   }catch{if(scope===owner&&pending.get(id)?.key===key){pending.set(id,{key,body,message:LiveChatSnapshotPolicy.localMessage(key,body,at,true)});liveDirectoryHints.delete(id);renderDirectory();if(selected===id&&draftOwner?.session===owner&&draftOwner.contact===id){if(!draft.value.trim()){draft.value=body;drafts.set(id,body)}const node=thread.querySelector('[data-live-message-id="'+CSS.escape(message.id)+'"]');const meta=node?.querySelector('[data-ui-slot~="meta"]');if(meta){meta.textContent='!';meta.dataset.sendError='true'};setSendStatus('Chưa xác nhận gửi. Bấm Gửi để thử lại cùng tin.')}else if(!drafts.get(id))drafts.set(id,body)}}
    });
    if(scope===owner&&selected===id&&outcome!=='executed'&&outcome!=='stale'){
-    const messages={busy:'Lệnh gửi đang được xử lý ở phiên khác. Không gửi thêm.',recent:'Tin giống vừa được xác nhận. Không gửi trùng; nếu muốn gửi lại, thử sau 5 giây.',conflict:'Lệnh gửi trước chưa xác nhận. Khôi phục đúng nội dung cũ để thử lại.',full:'Có nhiều lệnh chưa xác nhận. Cần đối chiếu trước khi gửi.',unavailable:'Thiết bị chưa hỗ trợ khóa lệnh an toàn. Chưa gửi tin.'};
+    const messages={abandoned:'Lệnh này đã được bỏ; không gửi lại nội dung cũ. Hãy soạn tin mới.',busy:'Lệnh gửi đang được xử lý ở phiên khác. Không gửi thêm.',recent:'Tin giống vừa được xác nhận. Không gửi trùng; nếu muốn gửi lại, thử sau 5 giây.',conflict:'Lệnh gửi trước chưa xác nhận. Khôi phục đúng nội dung cũ để thử lại.',full:'Có nhiều lệnh chưa xác nhận. Cần đối chiếu trước khi gửi.',unavailable:'Thiết bị chưa hỗ trợ khóa lệnh an toàn. Chưa gửi tin.'};
     if(outcome==='conflict'){const kind=await ActionController.pendingKind(owner.accountId,id);if(scope===owner&&selected===id)showPendingRecovery(owner,contact,kind)}else setSendStatus(messages[outcome]||'Chưa thể khóa lệnh gửi an toàn. Chưa gửi tin.');
    }
   }catch{if(scope===owner&&selected===id)setSendStatus('Không thể lưu mã lệnh an toàn. Giữ nội dung và thử lại, không tự gửi.')}
@@ -4282,7 +4334,7 @@ function mountLiveChat(root){
    if(current()&&selected===id&&draftOwner?.session===owner&&draftOwner.contact===id&&(Input.commitMessage(draft.value).text!==batch.body||JSON.stringify(DraftMedia.list(id).map(x=>x.key))!==JSON.stringify(batch.items.map(x=>x.key))))throw Error('media_cancel_before_finish');
    admission.markDispatched();
    }catch(error){
-    if(await admission.abandonUnsent()){
+    if(error?.message==='media_cancel_before_finish'&&await admission.abandonUnsent()){
      if(mediaPending.get(id)===batch)mediaPending.delete(id);
      if(current()&&selected===id)setSendStatus('Ảnh chưa gửi. Đã bỏ lệnh chưa ghi tin; có thể sửa nội dung hoặc chọn ảnh khác.');
      return;
@@ -4304,7 +4356,7 @@ function mountLiveChat(root){
    }
    });
    if(current()&&selected===id&&outcome!=='executed'&&outcome!=='stale'){
-    const messages={busy:'Lệnh gửi đang được xử lý ở phiên khác. Không gửi thêm.',recent:'Ảnh và caption giống vừa được xác nhận. Không gửi trùng; nếu muốn gửi lại, thử sau 5 giây.',conflict:'Lệnh gửi trước chưa xác nhận. Khôi phục đúng nội dung và ảnh trước khi thử lại.',full:'Có nhiều lệnh chưa xác nhận. Cần đối chiếu trước khi gửi.',unavailable:'Thiết bị chưa hỗ trợ khóa lệnh an toàn. Chưa gửi ảnh.'};
+    const messages={abandoned:'Lệnh này đã được bỏ; không gửi lại nội dung cũ. Hãy soạn tin mới.',busy:'Lệnh gửi đang được xử lý ở phiên khác. Không gửi thêm.',recent:'Ảnh và caption giống vừa được xác nhận. Không gửi trùng; nếu muốn gửi lại, thử sau 5 giây.',conflict:'Lệnh gửi trước chưa xác nhận. Khôi phục đúng nội dung và ảnh trước khi thử lại.',full:'Có nhiều lệnh chưa xác nhận. Cần đối chiếu trước khi gửi.',unavailable:'Thiết bị chưa hỗ trợ khóa lệnh an toàn. Chưa gửi ảnh.'};
     if(outcome==='conflict'){const kind=await ActionController.pendingKind(owner.accountId,id);if(scope===owner&&selected===id)showPendingRecovery(owner,contact,kind)}else setSendStatus(messages[outcome]||'Chưa thể khóa lệnh gửi ảnh an toàn.');
    }else if(current()&&selected===id&&outcome==='stale')setSendStatus(mediaDraftStatus(id));
   }catch{if(current()&&selected===id)setSendStatus(confirmed?'Đã gửi ảnh. Đang đồng bộ tin nhắn.':'Chưa xác nhận gửi ảnh. Bấm Gửi để thử lại cùng tin.')}

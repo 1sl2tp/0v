@@ -9,13 +9,13 @@ const dial="window.location.href='tel:'+phone";
 assert.equal(source.split(dial).length,2);
 // Test-only trace, no production diagnostics or extra focus writes.
 const probes=[
- ["owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)})","owned=new Blob([bytes],{type:MediaController.normalizeMime(file.type)});window.__draftTrace?.push({phase:'owned-bytes',size:owned.size,mime:owned.type})"],
+ ["owned=new Blob([bytes],{type:mime})","owned=new Blob([bytes],{type:mime});window.__draftTrace?.push({phase:'owned-bytes',size:owned.size,mime:owned.type})"],
  ["function validDraftMedia(ctx){return ","function validDraftMedia(ctx){const ok="],
  ["&&(!isLive||livePickerValid(ctx.session))}","&&(!isLive||livePickerValid(ctx.session));window.__draftTrace?.push({phase:'context',ok,ownerMatches:ctx.owner===active,epochMatches:ctx.epoch===navigationEpoch,pending:navigationPending,inert:draftForm.inert,screen:app.dataset.screen,hidden:app.hidden,sessionOk:!isLive||livePickerValid(ctx.session)});return ok}"],
  ["if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;","window.__draftTrace?.push({phase:'picker-change',count:files.length,types:files.map(f=>f.type),sizes:files.map(f=>f.size),picked:picked!==null,sessionOk:!isLive||livePickerValid(session),epochMatches:epoch===navigationEpoch});if(!files.length||(isLive&&(picked===null||!livePickerValid(session))))return;"],
- ["const kind=MediaController.draftKind(file,allowFiles);","const kind=MediaController.draftKind(file,allowFiles);window.__draftTrace?.push({phase:'kind',kind});"],
- ["img.src=src;await img.decode();","img.src=src;await img.decode();window.__draftTrace?.push({phase:'decoded',w:img.naturalWidth,h:img.naturalHeight});"],
- ["}catch{rejected++}finally{if(src)URL.revokeObjectURL(src)}","}catch(error){window.__draftTrace?.push({phase:'decode-error',name:error.name});rejected++}finally{if(src)URL.revokeObjectURL(src)}"]
+ ["const kind=MediaController.draftKind(owned,allowFiles);","const kind=MediaController.draftKind(owned,allowFiles);window.__draftTrace?.push({phase:'kind',kind});"],
+ ["const img=await MediaController.decodeDraftImage(src);","const img=await MediaController.decodeDraftImage(src);window.__draftTrace?.push({phase:'decoded',w:img.naturalWidth,h:img.naturalHeight});"],
+ ["}catch(error){const code=String(error?.message||'');reject(","}catch(error){window.__draftTrace?.push({phase:'decode-error',name:error.name});const code=String(error?.message||'');reject("]
 ];
 let html=source.replace(dial,"window.__fixtureDial='tel:'+phone");for(const [a,b] of probes){assert.equal(html.split(a).length,2,a);html=html.replace(a,()=>b)}
 const sdk=

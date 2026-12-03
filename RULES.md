@@ -2428,3 +2428,5 @@ Base v13.312 main 6983e9e8, Pages 47004358574 verified. Prior audit repeatedCoun
 - Generic/empty native picker MIME: recognize still JPEG/PNG/HEIC bytes, use bounded image load fallback, report specific rejection; keep existing source and owner caps.
 - Only fresh command in the current exclusive lease may be abandoned before first commit-capable dispatch. Prior/uncertain commands never expire, are not erased by deleting a draft, and require exact positive owner proof. No automatic resend, no writer change.
 - Native acceptance pending; protect KB4, cache, SQL, sổ thu, no Outbox activation. Exact 10 CI gates before release.
+
+- Explicit user action “Bỏ lệnh cũ” retires the exact unknown legacy command under the shared contact lease, preserving salted metadata and asset IDs without synthetic ACK; never resend retired payload, never delete server message. Fresh distinct draft allowed. Ordinary upload failures retain exact-key retry. Older open app versions must be reloaded; no server-side cancellation is implied.

@@ -202,3 +202,16 @@ test('MEDIA-DRAFT-RECOVERY-02: load event fallback after native decode rejects',
  const image=await media.decodeDraftImage('blob:fixture');
  assert.equal(image.naturalWidth,200);assert.equal(image.naturalHeight,100);
 });
+
+test('explicit retirement fences old key and exact retired payload after reload; different new text proceeds',async()=>{
+ const f=journalFixture(),p=command({body:'old unsent text'});let key;
+ await assert.rejects(ActionController.runText(p,async(c,ack,a)=>{key=c.key;a.markDispatched();throw Error('unknown ACK')},f.env));
+ assert.equal((await ActionController.retireLegacy({account:p.account,contact:p.contact,key:'0v:'+webcrypto.randomUUID(),valid:()=>true},f.env)).status,'held');
+ assert.equal((await ActionController.retireLegacy({account:p.account,contact:p.contact,key,valid:()=>true},f.env)).status,'retired');
+ const reloaded=new Function(slice('const ActionController=(()=>{','const MediaController={')+';return ActionController')();
+ assert.equal(await reloaded.pendingKind(p.account,p.contact,f.env),null);
+ assert.equal(await reloaded.runText(p,()=>assert.fail('retired payload replayed'),f.env),'abandoned');
+ assert.equal(await reloaded.runText({...p,body:'new text',priorKey:key},()=>assert.fail('retired key replayed'),f.env),'abandoned');
+ assert.equal(await reloaded.runText({...p,body:'new text'},async(c,ack)=>{assert.notEqual(c.key,key);await ack()},f.env),'executed');
+ const records=JSON.parse([...f.data.values()][0]);const old=Object.values(records).find(r=>r.key===key);assert(old.retiredScope);assert.equal(old.ackAt,null);
+});
