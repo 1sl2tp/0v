@@ -155,3 +155,50 @@ test('MEDIA-RECOVERY-01: text requires exact client_id and matching salted paylo
  assert.equal((await recover(m)).status,'held');assert.equal((await recover({...m,client_id:old.key,body:'changed'})).status,'held');
  assert.equal((await recover({...m,client_id:old.key})).status,'confirmed');
 });
+
+
+test('MEDIA-DRAFT-RECOVERY-02: fresh pre-dispatch abandonment permits next draft; uncertain and old commands stay held',async()=>{
+ const f=journalFixture(),p=command({body:'cancelled before dispatch'});let first;
+ assert.equal(await ActionController.runText(p,async(c,ack,admission)=>{
+  first=c.key;assert.equal(await ActionController.runText(p,()=>assert.fail('parallel writer'),f.env),'busy');
+  assert.equal(await admission.abandonUnsent(),true);
+  assert.equal(await admission.abandonUnsent(),false);
+ },f.env),'executed');
+ assert.equal(await ActionController.pendingKind(p.account,p.contact,f.env),null);
+ await assert.rejects(ActionController.runText(command({body:'new text'}),async(c,ack,admission)=>{
+  assert.notEqual(c.key,first);admission.markDispatched();
+  assert.equal(await admission.abandonUnsent(),false);throw Error('lost ACK');
+ },f.env));
+ assert.equal(await ActionController.pendingKind(p.account,p.contact,f.env),'text');
+ assert.equal(await ActionController.runText(command({body:'new text'}),async(c,ack,admission)=>{
+  assert.equal(await admission.abandonUnsent(),false);await ack();
+ },f.env),'executed');
+});
+test('MEDIA-DRAFT-RECOVERY-02: local media cancel before finish releases only the fresh command',async()=>{
+ const f=journalFixture(),p={...command(),room:'fixture-room',images:[{sha256:'a'.repeat(64),size:10,mime:'image/jpeg',width:2,height:5}]};let old;
+ await ActionController.runMedia(p,async(c,ack,a)=>{old=c;assert.equal(await a.abandonUnsent(),true)},f.env);
+ assert.equal(await ActionController.pendingKind(p.account,p.contact,f.env),null);
+ await assert.rejects(ActionController.runMedia(p,async(c,ack,a)=>{assert.notEqual(c.key,old.key);assert.notDeepEqual(c.assetIds,old.assetIds);a.markDispatched();assert.equal(await a.abandonUnsent(),false);throw Error('lost finish ACK')},f.env));
+ assert.equal(await ActionController.runText(command({body:'text'}),()=>assert.fail('unknown commit bypassed'),f.env),'conflict');
+});
+test('MEDIA-DRAFT-RECOVERY-02: iOS generic MIME is classified by still-image signature, not extension',()=>{
+ const media=new Function('return ({'+slice(' draftImageMime(bytes){',' draftKind(blob,allowFiles=false){')+'})')();
+ const bytes=(a)=>Uint8Array.from(a).buffer;
+ assert.equal(media.draftImageMime(bytes([255,216,255,224])),'image/jpeg');
+ assert.equal(media.draftImageMime(bytes([137,80,78,71,13,10,26,10])),'image/png');
+ const ftyp=(major,compat)=>bytes([0,0,0,20,...Buffer.from('ftyp'+major),0,0,0,0,...Buffer.from(compat)]);
+ assert.equal(media.draftImageMime(ftyp('mif1','heic')),'image/heic');
+ assert.equal(media.draftImageMime(ftyp('hevc','heic')),'');
+ assert.equal(media.draftImageMime(ftyp('avif','mif1')),'');
+ assert.equal(media.draftImageMime(bytes([0,1,2,3])),'');
+});
+test('MEDIA-DRAFT-RECOVERY-02: load event fallback after native decode rejects',async()=>{
+ class FakeImage {
+  complete=false;naturalWidth=0;naturalHeight=0;
+  set src(value){setTimeout(()=>{this.naturalWidth=200;this.naturalHeight=100;this.complete=true;this.onload?.()},1)}
+  decode(){return Promise.reject(Error('native decode rejected'))}
+ }
+ const media=new Function('Image','return ({'+slice(' draftImageMime(bytes){',' draftKind(blob,allowFiles=false){')+'})')(FakeImage);
+ const image=await media.decodeDraftImage('blob:fixture');
+ assert.equal(image.naturalWidth,200);assert.equal(image.naturalHeight,100);
+});
