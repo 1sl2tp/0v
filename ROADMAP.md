@@ -898,3 +898,7 @@ Released v13.315 main 8ab5e725 Pages 47041064097. T3a test-only controlled cold 
 
 ### UI-NATIVE-SDD-01 T3b/T4a (03/12 VN)
 #360 a695d302 FRAME/MEDIA/Bank PASS; API WebKit320 GLASS-05 performance gate FAIL. Continue synthetic foreground media identity/zero storage attempts and viewport baseline, no runtime or threshold changes. See CHANGE-CHECK. Exact new CI pending; native pending, v13.315 remains released.
+
+
+### UI-NATIVE-SDD-01 T4b (03/12 VN)
+#360 5dca1b71 FRAME/MEDIA/Bank PASS, T3b/T4a synthetic 8/8 and F5/foreground 0 attempts; API GLASS-05 WebKit320 popup slow8/24. v13.316 candidate static modal backdrop uses shared rgba paint without forced opacity layer. Exact 11 CI gates and Pages pending; preserve KB4 and no SQL/ledger/Outbox. Native T4 pending. See CHANGE-CHECK.
