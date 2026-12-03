@@ -26,7 +26,9 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const bytes=new Map(),assets=dims.map(([w,h],i)=>({id:id(i+1),message_id:message,conversation_id:room,owner_account_id:contact,kind:'image',mime_type:'image/png',storage_key:'fixture/photo-'+i+'.png',width_px:i===3?null:w,height_px:i===3?null:h,sort_index:i,deleted_at:null}));
   const state={downloads:0,bytes:0,batch:0,info:0,hold:false,release:null,attempts:new Map(),failOnce:assets[0].storage_key,failed:0};
   const msgs=[{id:seed,conversation_id:room,sender_account_id:contact,body:'Tin mẫu',created_at:'2026-11-27T00:00:00Z'},{id:message,conversation_id:room,sender_account_id:contact,body:'',created_at:'2026-11-27T00:01:00Z'}];
+  const rpcTrace=[];const trace=(kind,detail={})=>{rpcTrace.push({at:Date.now(),kind,...detail});if(rpcTrace.length>64)rpcTrace.shift()};
   const rpc=async(n,a)=>{
+   trace('rpc',{name:n,kindArg:a?.p_kind||null,seedBody:n==='v0_admin_read'&&a?.p_kind==='thread'?msgs[0].body:null});
    if(n==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
    if(n==='v0_admin_read'){
     if(a.p_kind==='session')return {data:{account_id:admin,role:'admin'}};
@@ -79,10 +81,10 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const foregroundBefore=await group.evaluate(e=>{window.__t3bTiles=[...e.querySelectorAll('.media-tile')];window.__t3bImgs=window.__t3bTiles.map(t=>t.querySelector('img'));return window.__t3bImgs.map(i=>i.currentSrc||i.src)});
   const foregroundAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);
   await p.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))});
-  msgs[0].body='Tin mới';
+  msgs[0].body='Tin mới';trace('hidden-mutation');
   try{await p.evaluate(()=>window.fixtureWake());assert.equal(await p.locator('[data-live-message-id="'+seed+'"]').innerText().then(x=>x.includes('Tin mẫu')),true);
-  }finally{await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));window.dispatchEvent(new Event('online'))})}
-  await p.locator('[data-live-message-id="'+seed+'"]').getByText('Tin mới',{exact:true}).waitFor({timeout:15000});
+  }finally{trace('resume-dispatch');await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));window.dispatchEvent(new Event('online'))})}
+  try{await p.locator('[data-live-message-id="'+seed+'"]').getByText('Tin mới',{exact:true}).waitFor({timeout:15000})}catch(error){const dom=await p.evaluate(seed=>{const root=document.querySelector('#app'),node=document.querySelector('[data-live-message-id="'+seed+'"]');return {hidden:document.hidden,visibility:document.visibilityState,focused:document.hasFocus(),online:navigator.onLine,screen:root?.dataset.screen,rootHidden:root?.hidden,readStatus:root?.dataset.liveReadStatus,network:root?.dataset.sessionNetwork,openDialogs:document.querySelectorAll('dialog[open]').length,seedText:node?.innerText,cache:window.crmCacheStats?.()}},seed).catch(e=>({diagnosticError:String(e)}));console.error('T3b foreground timeout '+engine.name()+' '+JSON.stringify({rpcTrace,dom}));throw error}
   await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
   const foregroundAfter=await group.evaluate(e=>{const ts=[...e.querySelectorAll('.media-tile')],imgs=ts.map(t=>t.querySelector('img'));return {sameTiles:ts.every((t,i)=>t===window.__t3bTiles[i]),sameImgs:imgs.every((t,i)=>t===window.__t3bImgs[i]),urls:imgs.map(i=>i.currentSrc||i.src),pixels:imgs.every(i=>i.complete&&i.naturalWidth>0&&i.naturalHeight>0)}});
   assert(foregroundAfter.sameTiles&&foregroundAfter.sameImgs&&foregroundAfter.pixels);assert.deepEqual(foregroundAfter.urls,foregroundBefore);assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),foregroundAttempts);
