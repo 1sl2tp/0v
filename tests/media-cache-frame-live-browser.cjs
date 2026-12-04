@@ -134,6 +134,36 @@ async function indexedRooms(engine,browser){
  }finally{await ctx.close()}
 }
 
+ // E2c E2c: extract current integrated owner unchanged except fixture-only exports.
+ // Real encrypted writes/transactions; no production credentials, schema upgrade or OS quota claim.
+ async function indexedIntegratedRooms(engine,browser){
+  const ctx=await browser.newContext(),p=await ctx.newPage(),q=await ctx.newPage();
+  const begin=" const durableImageCache=(()=>{",end=" const auditBlobCache=(()=>{";
+  const currentTail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord,readRoomPackage:roomPackage.readAll}";
+  const legacyTail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord}";
+  const extract=(h,tail,ex)=>{const a=h.indexOf(begin),b=h.indexOf(end,a),src=h.slice(a,b);assert(a>=0&&b>a&&src.split(tail).length===2);return src.replace(tail,ex)};
+  const wrap=src=>"(()=>{let scope={accountId:'fixture-integrated',approved:true},packageReadyOwner=scope,rows=[{id:'ca',conversationId:'a',latestAt:1},{id:'cb',conversationId:'b',latestAt:1}],liveDirectoryRequest=1,roomPackageEnabled=false;const root={dataset:{}},cacheMetrics={},packageEnabled=true,liveCachePrefix='fixture-snapshot:';let snapshots=[{room:'a',text:'a'.repeat(1024)},{room:'b',text:'b'.repeat(24000)}];const captureCachePackage=o=>({schema:1,owner:o.accountId,directory:rows.map(r=>({id:r.id,room:r.conversationId,latestAt:r.latestAt})),snapshots:snapshots.filter(s=>rows.some(r=>r.conversationId===s.room))});"+src+"window.__actual={owner:durableImageCache,scope,cacheMetrics,mode:v=>roomPackageEnabled=v,change:(room,text)=>{snapshots=snapshots.map(s=>s.room===room?{room,text}:s)},switchScope:()=>{scope={accountId:'other',approved:true};packageReadyOwner=scope}};})();";
+  const exports="return {transaction,write,read,writePackage,readPackage,purge,stamp:()=>generation";
+  const source=wrap(extract(html,currentTail,exports+",roomPackage}")),rollbackSource=wrap(extract(acceptedHtml,legacyTail,exports+"}"));new Function(source);new Function(rollbackSource);
+  const fixture='https://cache-integrated-e2c.invalid/';
+  try{
+   await ctx.route('**/*',r=>r.request().url()===fixture?r.fulfill({contentType:'text/html',body:'<!doctype html><title>integrated room owner</title>'}):r.abort());
+   await p.goto(fixture);await q.goto(fixture);await p.addScriptTag({content:source});
+   const first=await p.evaluate(async()=>{const {owner:o,scope:s,mode,change,cacheMetrics:m}=window.__actual;await o.writePackage(s,o.stamp());mode(true);change('a','A'.repeat(1024));await o.writePackage(s,o.stamp());const pack=await o.roomPackage.readAll(s);return {rooms:pack?.snapshots.map(x=>x.text[0]),writes:m.roomPackageWrites,puts:m.roomPackageRoomPuts,bytes:m.roomPackageBytes,version:await o.transaction('readonly',(st,set)=>set(st.transaction.db.version))}});
+   assert(first.version===1&&first.writes===1&&first.puts===2&&first.bytes>0);assert.deepEqual(first.rooms,['A','b']);
+   const key=await p.evaluate(()=>sessionStorage.getItem('0v.image.session.v1'));assert(key);await q.evaluate(k=>sessionStorage.setItem('0v.image.session.v1',k),key);await q.addScriptTag({content:rollbackSource});
+   const rollback=await q.evaluate(async()=>{const {owner:o,scope:s}=window.__actual;return {rooms:(await o.readPackage(s))?.snapshots.map(x=>x.text[0]),version:await o.transaction('readonly',(st,set)=>set(st.transaction.db.version))}});assert.deepEqual(rollback,{rooms:['a','b'],version:1});
+   // Ordinary image writer must evict the entire manifest group under real encrypted byte pressure.
+   const pressure=await p.evaluate(async()=>{const {owner:o,scope:s}=window.__actual;const b=new Blob([new Uint8Array(8*1024*1024)],{type:'image/png'});for(let i=0;i<4;i++)await o.write('large-'+i,s,'r1',b);const records=await o.transaction('readonly',(st,set)=>{const r=st.getAll();r.onsuccess=()=>set(r.result.map(x=>({parts:JSON.parse(x.id).length,size:x.size})))});const after=await o.roomPackage.readAll(s);return {count:records.length,bytes:records.reduce((n,r)=>n+r.size,0),group:records.filter(r=>r.parts===3).length,restored:after?.snapshots.length??0}});
+   assert.deepEqual(pressure,{count:3,bytes:3*(8*1024*1024+16),group:0,restored:0});
+   const repaired=await p.evaluate(async()=>{const {owner:o,scope:s,change}=window.__actual;change('a','R'.repeat(1024));await o.writePackage(s,o.stamp());const pack=await o.roomPackage.readAll(s);return {rooms:pack?.snapshots.map(x=>x.text[0]),group:await o.transaction('readonly',(st,set)=>{const r=st.getAllKeys();r.onsuccess=()=>set(r.result.filter(k=>JSON.parse(k).length===3).length)})}});assert.deepEqual(repaired,{rooms:['R','b'],group:3});
+   const aborted=await p.evaluate(async()=>{const {owner:o,scope:s,change,cacheMetrics:m}=window.__actual;change('a','X'.repeat(1024));const before=m.packageErrors||0,orig=IDBObjectStore.prototype.put;let injected=0;IDBObjectStore.prototype.put=function(...a){const r=orig.apply(this,a);if(a[0]?.mime==='application/x-0v-cache-room-v2')r.addEventListener('success',()=>{if(!injected++){this.transaction.abort()}},{once:true});return r};try{await o.writePackage(s,o.stamp())}finally{IDBObjectStore.prototype.put=orig}return {injected,errors:(m.packageErrors||0)-before,rooms:(await o.roomPackage.readAll(s))?.snapshots.map(x=>x.text[0])}});assert.deepEqual(aborted,{injected:1,errors:1,rooms:['R','b']});
+   const expiry=await p.evaluate(async()=>{const {owner:o,scope:s}=window.__actual,id=o.roomPackage.rid(s,'a');await o.transaction('readwrite',st=>{const r=st.get(id);r.onsuccess=()=>st.put({...r.result,expires:Date.now()-1})});const miss=(await o.roomPackage.readAll(s))?.snapshots.length===0;await o.write('small',s,'r1',new Blob(['small'],{type:'image/png'}));const group=await o.transaction('readonly',(st,set)=>{const r=st.getAllKeys();r.onsuccess=()=>set(r.result.filter(k=>JSON.parse(k).length===3).length)});await o.writePackage(s,o.stamp());return {miss,group,rooms:(await o.roomPackage.readAll(s))?.snapshots.map(x=>x.text[0])}});assert.deepEqual(expiry,{miss:true,group:0,rooms:['X','b']});
+   const revoked=await p.evaluate(async()=>{const {owner:o,scope:s,change,switchScope}=window.__actual;change('a','Z'.repeat(1024));let triggered=false,flight=null;const orig=IDBObjectStore.prototype.getAll;IDBObjectStore.prototype.getAll=function(...a){const r=orig.apply(this,a);r.addEventListener('success',()=>{if(!triggered){triggered=true;flight=o.purge();switchScope()}},{once:true});return r};try{await o.writePackage(s,o.stamp());await flight}finally{IDBObjectStore.prototype.getAll=orig}return {triggered,count:await o.transaction('readonly',(st,set)=>{const r=st.count();r.onsuccess=()=>set(r.result)}),key:sessionStorage.getItem('0v.image.session.v1')!==null,rooms:(await o.roomPackage.readAll(s))?.snapshots.length??0}});assert.deepEqual(revoked,{triggered:true,count:0,key:false,rooms:0});
+   console.log('CACHE-INSTANT-ROOT-01 E2c integrated owner '+engine.name()+' '+JSON.stringify({first,rollback,pressure,repaired,aborted,expiry,revoked,limits:'isolated actual owner, injected abort, no OS quota or native claim'}));
+  }finally{await ctx.close()}
+ }
+
 const id=i=>'60000000-0000-4000-8000-'+String(i).padStart(12,'0');
 const dims=[[80,160],[180,90],[100,100],[90,160]];
 (async()=>{for(const engine of [chromium,webkit]){
@@ -143,20 +173,23 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const bytes=new Map(),assets=dims.map(([w,h],i)=>({id:id(i+1),message_id:message,conversation_id:room,owner_account_id:contact,kind:'image',mime_type:'image/png',storage_key:'fixture/photo-'+i+'.png',width_px:i===3?null:w,height_px:i===3?null:h,sort_index:i,deleted_at:null}));
   const state={downloads:0,bytes:0,batch:0,info:0,hold:false,release:null,attempts:new Map(),failOnce:assets[0].storage_key,failed:0};
   const msgs=[{id:seed,conversation_id:room,sender_account_id:contact,body:'Tin mẫu',created_at:'2026-11-27T00:00:00Z'},{id:message,conversation_id:room,sender_account_id:contact,body:'',created_at:'2026-11-27T00:01:00Z'}];
+  const offContact='00000000-0000-4000-8000-000000000003',offRoom='30000000-0000-4000-8000-000000000002',offMsg='50000000-0000-4000-8000-000000000098',offKey='fixture/offscreen-order.png',offName='Khách prewarm mẫu';
+  const off={enabled:false,at:null,assets:[],emptyReads:0,attachedReads:0};
   const rpcTrace=[];const trace=(kind,detail={})=>{rpcTrace.push({at:Date.now(),kind,...detail});if(rpcTrace.length>64)rpcTrace.shift()};
   const rpc=async(n,a)=>{
    trace('rpc',{name:n,kindArg:a?.p_kind||null,seedBody:n==='v0_admin_read'&&a?.p_kind==='thread'?msgs[0].body:null});
    if(n==='platform_account_context')return {data:{allowed:true,account_class:'admin',account_id:admin}};
    if(n==='v0_admin_read'){
     if(a.p_kind==='session')return {data:{account_id:admin,role:'admin'}};
-    if(a.p_kind==='directory')return {data:{account_id:admin,contacts:[{id:contact,display_name:name,conversation_id:room,contact_group:'other',preview_text:'Ảnh',latest_at:msgs.at(-1).created_at}]}};
-    if(a.p_kind==='thread')return {data:{account_id:admin,messages:msgs}};
+    if(a.p_kind==='directory')return {data:{account_id:admin,contacts:[{id:contact,display_name:name,conversation_id:room,contact_group:'other',preview_text:'Ảnh',latest_at:msgs.at(-1).created_at},...(off.enabled?[{id:offContact,display_name:offName,conversation_id:offRoom,contact_group:'other',preview_text:'Ảnh',latest_at:off.at}]:[])]}};
+    if(a.p_kind==='thread')return {data:{account_id:admin,messages:a.p_conversation_id===offRoom?[{id:offMsg,conversation_id:offRoom,sender_account_id:admin,body:'',created_at:off.at}]:msgs}};
    }
-   if(n==='v0_admin_media'){if(state.restoreMediaGate){const gate=state.restoreMediaGate;state.restoreMediaGate=null;state.restoreMediaEntered();await gate}return {data:{account_id:admin,assets}};}
+   if(n==='v0_admin_media'){if(a.p_conversation_id===offRoom){if(off.assets.length)off.attachedReads++;else off.emptyReads++;return {data:{account_id:admin,assets:off.assets}}}if(state.restoreMediaGate){const gate=state.restoreMediaGate;state.restoreMediaGate=null;state.restoreMediaEntered();await gate}return {data:{account_id:admin,assets}};}
    if(n==='v0_admin_media_revisions'){state.batch++;return {data:{account_id:admin,room,revisions:a.p_keys.filter(k=>bytes.has(k)).map(path=>({path,etag:'fixture-'+path,version:''}))}};}
    return {error:{code:'PGRST202',message:'fixture unsupported'}};
   };
   await p.exposeFunction('__fixtureRPC',rpc);
+  await p.exposeFunction('__fixtureOffscreenProof',()=>({emptyReads:off.emptyReads,attachedReads:off.attachedReads,attempts:state.attempts.get(offKey)||0}));
   await p.exposeFunction('__fixtureMedia',()=>{throw Error('unexpected write')});
   await p.exposeFunction('__fixtureInfo',key=>{state.info++;return bytes.has(key)?{data:{metadata:{eTag:'fixture-'+key}}}:{error:{statusCode:'404'}}});
   await p.exposeFunction('__fixtureDownload',async key=>{assert(bytes.has(key));const b=bytes.get(key);state.attempts.set(key,(state.attempts.get(key)||0)+1);if(state.hold)await state.release;if(state.failOnce===key){state.failOnce=null;state.failed++;throw Error('controlled cold download failure')}state.downloads++;state.bytes+=b.length;return [...b]});
@@ -298,6 +331,20 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   assert.equal(await lateNode.count(),1);assert.equal(await lateNode.getByText('Chưa nhận được nội dung đính kèm',{exact:true}).count(),0);
   assert.equal(state.attempts.get(lateKey),1);
   console.log('MESSAGE-CONTENT-RECOVERY-01 '+engine.name()+' same ID, F5 pending, no second event, one download; fixture only');
+  // Offscreen late attach while the first room remains selected, unchanged latestAt, no second event.
+  off.at=new Date().toISOString();off.enabled=true;await p.evaluate(()=>window.fixtureWake());
+  await p.waitForFunction(async()=>{const r=await window.__fixtureOffscreenProof();return r.emptyReads>=1&&window.crmCacheStats()?.packageSnapshotCount>=2},{},{timeout:45000});
+  assert.equal(await lateNode.count(),1);
+  bytes.set(offKey,bytes.get(assets[0].storage_key));
+  off.assets.push({id:'60000000-0000-4000-8000-000000000098',message_id:offMsg,conversation_id:offRoom,owner_account_id:admin,kind:'image',mime_type:'image/png',storage_key:offKey,width_px:dims[0][0],height_px:dims[0][1],sort_index:0,deleted_at:null});
+  await p.waitForFunction(async()=>{const r=await window.__fixtureOffscreenProof();return r.attachedReads>=1&&r.attempts===1&&window.crmCacheStats()?.prewarm?.imagesReady===window.crmCacheStats()?.prewarm?.images},{},{timeout:75000});
+  assert.equal(await lateNode.count(),1,'offscreen recovery cannot replace selected room');
+  assert.equal(await p.locator('[data-live-message-id="'+offMsg+'"]').count(),0);
+  await p.locator('.conversation .panel-head [data-go=contacts]').click();await p.locator('#contacts').getByText(offName,{exact:true}).click();
+  const offNode=p.locator('[data-live-message-id="'+offMsg+'"]');await offNode.locator('[data-image-state=ready] img').waitFor({state:'attached',timeout:15000});
+  assert.equal(await offNode.count(),1);assert.equal(state.attempts.get(offKey),1,'prewarmed image cannot redownload on open');
+  console.log('MESSAGE-CONTENT-RECOVERY-01 offscreen '+engine.name()+' '+JSON.stringify({emptyReads:off.emptyReads,attachedReads:off.attachedReads,downloads:state.attempts.get(offKey),sameId:true}));
+  await indexedIntegratedRooms(engine,browser);
   await indexedPressure(engine,browser);
   await indexedRooms(engine,browser);
  }finally{unblockRestore();await browser.close()}
