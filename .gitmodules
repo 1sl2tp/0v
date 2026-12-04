@@ -1,0 +1,15 @@
+[submodule "upstream-chat-ui/telegram-web-k"]
+	path = upstream-chat-ui/telegram-web-k
+	url = https://github.com/morethanwords/tweb.git
+
+[submodule "upstream-chat-ui/telegram-web-a"]
+	path = upstream-chat-ui/telegram-web-a
+	url = https://github.com/Ajaxy/telegram-tt.git
+
+[submodule "upstream-chat-ui/chat-ui"]
+	path = upstream-chat-ui/chat-ui
+	url = https://github.com/Serkanbyx/chat-ui.git
+
+[submodule "upstream-chat-ui/chatscope"]
+	path = upstream-chat-ui/chatscope
+	url = https://github.com/chatscope/chat-ui-kit-react.git
