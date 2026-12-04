@@ -1009,3 +1009,6 @@ Existing durableImageCache batch proof retains at most 4MiB exact encrypted reco
 
 ### CACHE-INSTANT-ROOT-01 E2b
 DurableImageCache owns scanMetadata/commitCacheRecord for expiry/LRU; optional existing compound metadata index, count-checked fallback. Versionless open is compatibility preparation, not public schema upgrade. Existing authorization/encryption and cap unchanged; rollback v13.317 cannot open schema2. See ROADMAP.
+
+### CACHE-INSTANT-ROOT-01 E2c E2a
+Existing durableImageCache owns roomPackage opt-in through writePackage and readRoomPackage, group-aware commitCacheRecord/activate and existing P4. Hydrate after current directory. See RULES CACHE-INSTANT-ROOT-04 and E2c plan. No default activation yet.

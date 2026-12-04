@@ -1,6 +1,6 @@
 // Isolated exact release HTML. No real accounts, requests, or writes.
 const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs');
-const html=fs.readFileSync('index.html','utf8');
+const html=fs.readFileSync('index.html','utf8'),acceptedHtml=fs.readFileSync('release-v13.318.html','utf8');
 const origin='https://1sl2tp.github.io/0v/',admin='00000000-0000-4000-8000-000000000001',contact='00000000-0000-4000-8000-000000000002',room='30000000-0000-4000-8000-000000000001',seed='40000000-0000-4000-8000-000000000001',message='50000000-0000-4000-8000-000000000001';
 const name='Khách media mẫu';
 const sdk='('+function(c){
@@ -23,10 +23,10 @@ const sdk='('+function(c){
 async function indexedPressure(engine,browser){
  const ctx=await browser.newContext();const p=await ctx.newPage(),q=await ctx.newPage();
  const begin=html.indexOf(" const durableImageCache=(()=>{"),end=html.indexOf(" const auditBlobCache=(()=>{",begin);
- const tail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord}";
+ const tail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord,readRoomPackage:roomPackage.readAll}";
  assert(begin>=0&&end>begin&&html.slice(begin,end).split(tail).length===2);
  const owner=html.slice(begin,end).replace(tail,"return {activate,purge,transaction,write,read,writePackage,readPackage,stamp:()=>generation}");
- const source="(()=>{const scope={accountId:'fixture-owner',approved:true},root={dataset:{}},cacheMetrics={},packageEnabled=true,packageReadyOwner=scope,rows=[],liveDirectoryRequest=1,liveCachePrefix='fixture-snapshot:';let payload='old';const captureCachePackage=()=>({schema:1,owner:scope.accountId,directory:[],snapshots:[payload]});"+owner+"window.__e2={scope,cacheMetrics,owner:durableImageCache,payload:v=>payload=v};})();";
+ const source="(()=>{const scope={accountId:'fixture-owner',approved:true},root={dataset:{}},cacheMetrics={},packageEnabled=true,roomPackageEnabled=false,packageReadyOwner=scope,rows=[],liveDirectoryRequest=1,liveCachePrefix='fixture-snapshot:';let payload='old';const captureCachePackage=()=>({schema:1,owner:scope.accountId,directory:[],snapshots:[payload]});"+owner+"window.__e2={scope,cacheMetrics,owner:durableImageCache,payload:v=>payload=v};})();";
  new Function(source);
  const fixture='https://cache-e2b2.invalid/';
  try{
@@ -103,9 +103,9 @@ function roomCandidate(){
 }
 async function indexedRooms(engine,browser){
  const ctx=await browser.newContext(),p=await ctx.newPage(),q=await ctx.newPage();
- const begin=html.indexOf(" const durableImageCache=(()=>{"),end=html.indexOf(" const auditBlobCache=(()=>{",begin),tail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord}";
- assert(begin>=0&&end>begin&&html.slice(begin,end).split(tail).length===2);
- const base=html.slice(begin,end),exports="return {transaction,writePackage,readPackage,purge,stamp:()=>generation";
+ const begin=acceptedHtml.indexOf(" const durableImageCache=(()=>{"),end=acceptedHtml.indexOf(" const auditBlobCache=(()=>{",begin),tail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord}";
+ assert(begin>=0&&end>begin&&acceptedHtml.slice(begin,end).split(tail).length===2);
+ const base=acceptedHtml.slice(begin,end),exports="return {transaction,writePackage,readPackage,purge,stamp:()=>generation";
  const wrap=owner=>"(()=>{let scope={accountId:'fixture-owner',approved:true},packageReadyOwner=scope,rows=[{id:'ca',conversationId:'a',latestAt:1},{id:'cb',conversationId:'b',latestAt:1}],liveDirectoryRequest=1;const root={dataset:{}},cacheMetrics={},packageEnabled=true,liveCachePrefix='fixture-snapshot:';let snapshots=[{room:'a',text:'a'.repeat(1024)},{room:'b',text:'b'.repeat(24000)}];const captureCachePackage=o=>({schema:1,owner:o.accountId,directory:rows.map(r=>({id:r.id,room:r.conversationId,latestAt:r.latestAt})),snapshots:snapshots.filter(s=>rows.some(r=>r.conversationId===s.room))});"+owner+"window.__e2c={owner:durableImageCache,scope,change:(room,text)=>{snapshots=snapshots.map(s=>s.room===room?{room,text}:s)},drop:room=>{rows=rows.filter(r=>r.conversationId!==room);liveDirectoryRequest++},stale:room=>{rows=rows.map(r=>r.conversationId===room?{...r,latestAt:r.latestAt+1}:r);liveDirectoryRequest++},switchScope:()=>{scope={accountId:'other',approved:true};packageReadyOwner=scope}};})();";
  const source=wrap(base.replace(tail,"const e2c=("+roomCandidate.toString()+")();"+exports+",e2c}")),legacySource=wrap(base.replace(tail,exports+"}"));new Function(source);new Function(legacySource);
  const fixture='https://cache-e2c.invalid/';let requests=0;
@@ -256,6 +256,22 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   assert(indexed.evictionKeyScans>=2&&!(indexed.evictionFullScans>0),JSON.stringify(indexed));assert.equal(indexed.downloads,0);assert.equal(indexed.downloadBytes,0);assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),attemptsBeforeUpgrade);
   console.log('CACHE-INSTANT-ROOT-01 E2b indexed compatibility '+engine.name()+' '+JSON.stringify({migration,keyScans:indexed.evictionKeyScans,fullScans:indexed.evictionFullScans||0,downloads:indexed.downloads,bytes:indexed.downloadBytes}));
   console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key)),foreground:{sameTiles:foregroundAfter.sameTiles,sameImgs:foregroundAfter.sameImgs,pixels:foregroundAfter.pixels,extraAttempts:0},layoutProof}));
+  // E2c E2a: switch only the existing live fixture to the opt-in owner after the legacy proof.
+  const roomAttempts=Array.from(state.attempts.values()).reduce((a,b)=>a+b,0);
+  await p.goto(origin+'?live=1&cachecheck=1&cachepackage=rooms');
+  if(!await group.isVisible()){await p.locator('#contacts').getByText(name,{exact:true}).waitFor();await p.locator('#contacts').getByText(name,{exact:true}).click()}
+  await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+  await p.waitForFunction(()=>window.crmCacheStats()?.roomPackageWrites>=1,{},{timeout:30000});
+  const roomWrite=await p.evaluate(()=>window.crmCacheStats());assert(roomWrite.roomPackageBytes>0&&roomWrite.roomPackageRoomPuts>=1);
+  const roomEntered=new Promise(r=>state.restoreMediaEntered=r);state.restoreMediaGate=new Promise(r=>unblockRestore=r);
+  await p.reload();
+  try{
+   await Promise.race([roomEntered,new Promise((_,reject)=>setTimeout(()=>reject(Error('E2c held media RPC not reached')),15000).unref())]);
+   await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
+   const f=await p.evaluate(()=>window.crmCacheStats());assert(f.roomPackageRestores>=1&&f.packageRestores>=1&&f.downloads===0&&f.downloadBytes===0&&f.durableHits>=4,JSON.stringify(f));
+   assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),roomAttempts);assert.equal(await p.evaluate(()=>window.fixtureSubscriptions()),0);
+   console.log('CACHE-INSTANT-ROOT-01 E2c E2a live F5 '+engine.name()+' '+JSON.stringify({roomWrites:roomWrite.roomPackageWrites,roomBytes:roomWrite.roomPackageBytes,roomPuts:roomWrite.roomPackageRoomPuts,restored:f.roomPackageRestores,downloads:f.downloads,bytes:f.downloadBytes,durableHits:f.durableHits}));
+  }finally{unblockRestore()}
   await indexedPressure(engine,browser);
   await indexedRooms(engine,browser);
  }finally{unblockRestore();await browser.close()}
