@@ -174,7 +174,7 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   const state={downloads:0,bytes:0,batch:0,info:0,hold:false,release:null,attempts:new Map(),failOnce:assets[0].storage_key,failed:0};
   const msgs=[{id:seed,conversation_id:room,sender_account_id:contact,body:'Tin mẫu',created_at:'2026-11-27T00:00:00Z'},{id:message,conversation_id:room,sender_account_id:contact,body:'',created_at:'2026-11-27T00:01:00Z'}];
   const offContact='00000000-0000-4000-8000-000000000003',offRoom='30000000-0000-4000-8000-000000000002',offMsg='50000000-0000-4000-8000-000000000098',offKey='fixture/offscreen-order.png',offName='Khách prewarm mẫu';
-  const off={enabled:false,at:null,assets:[],emptyReads:0,attachedReads:0};
+  const off={enabled:false,at:null,assets:[],emptyReads:0,attachedReads:0,sequence:[]};
   const rpcTrace=[];const trace=(kind,detail={})=>{rpcTrace.push({at:Date.now(),kind,...detail});if(rpcTrace.length>64)rpcTrace.shift()};
   const rpc=async(n,a)=>{
    trace('rpc',{name:n,kindArg:a?.p_kind||null,seedBody:n==='v0_admin_read'&&a?.p_kind==='thread'?msgs[0].body:null});
@@ -184,7 +184,7 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
     if(a.p_kind==='directory')return {data:{account_id:admin,contacts:[{id:contact,display_name:name,conversation_id:room,contact_group:'other',preview_text:'Ảnh',latest_at:msgs.at(-1).created_at},...(off.enabled?[{id:offContact,display_name:offName,conversation_id:offRoom,contact_group:'other',preview_text:'Ảnh',latest_at:off.at}]:[])]}};
     if(a.p_kind==='thread')return {data:{account_id:admin,messages:a.p_conversation_id===offRoom?[{id:offMsg,conversation_id:offRoom,sender_account_id:admin,body:'',created_at:off.at}]:msgs}};
    }
-   if(n==='v0_admin_media'){if(a.p_conversation_id===offRoom){if(off.assets.length)off.attachedReads++;else off.emptyReads++;return {data:{account_id:admin,assets:off.assets}}}if(state.restoreMediaGate){const gate=state.restoreMediaGate;state.restoreMediaGate=null;state.restoreMediaEntered();await gate}return {data:{account_id:admin,assets}};}
+   if(n==='v0_admin_media'){if(a.p_conversation_id===offRoom){const snapshot=off.assets.slice();if(snapshot.length)off.attachedReads++;else off.emptyReads++;off.sequence.push({phase:snapshot.length?'attached':'empty',at:Date.now()});return {data:{account_id:admin,assets:snapshot}}}if(state.restoreMediaGate){const gate=state.restoreMediaGate;state.restoreMediaGate=null;state.restoreMediaEntered();await gate}return {data:{account_id:admin,assets}};}
    if(n==='v0_admin_media_revisions'){state.batch++;return {data:{account_id:admin,room,revisions:a.p_keys.filter(k=>bytes.has(k)).map(path=>({path,etag:'fixture-'+path,version:''}))}};}
    return {error:{code:'PGRST202',message:'fixture unsupported'}};
   };
@@ -334,10 +334,17 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   // Offscreen late attach while the first room remains selected, unchanged latestAt, no second event.
   off.at=new Date().toISOString();off.enabled=true;await p.evaluate(()=>window.fixtureWake());
   await p.waitForFunction(async()=>{const r=await window.__fixtureOffscreenProof();return r.emptyReads>=1&&window.crmCacheStats()?.packageSnapshotCount>=2},{},{timeout:45000});
+  const offBefore={emptyReads:off.emptyReads,attachedReads:off.attachedReads,attempts:state.attempts.get(offKey)||0,sequence:off.sequence.slice()};
+  assert(offBefore.emptyReads>=1&&offBefore.attachedReads===0&&offBefore.attempts===0&&offBefore.sequence.every(x=>x.phase==='empty'),JSON.stringify(offBefore));
+  console.log('MESSAGE-CONTENT-RECOVERY-01 offscreen before attachment '+engine.name()+' '+JSON.stringify(offBefore));
   assert.equal(await lateNode.count(),1);
+  const attachAt=Date.now();
   bytes.set(offKey,bytes.get(assets[0].storage_key));
   off.assets.push({id:'60000000-0000-4000-8000-000000000098',message_id:offMsg,conversation_id:offRoom,owner_account_id:admin,kind:'image',mime_type:'image/png',storage_key:offKey,width_px:dims[0][0],height_px:dims[0][1],sort_index:0,deleted_at:null});
   await p.waitForFunction(async()=>{const r=await window.__fixtureOffscreenProof();return r.attachedReads>=1&&r.attempts===1&&window.crmCacheStats()?.prewarm?.imagesReady===window.crmCacheStats()?.prewarm?.images},{},{timeout:75000});
+  const offAfter={emptyReads:off.emptyReads,attachedReads:off.attachedReads,downloads:state.attempts.get(offKey),sequence:off.sequence.slice(),attachAt};
+  assert(offAfter.emptyReads>=offBefore.emptyReads&&offAfter.attachedReads>=1&&offAfter.downloads===1&&offAfter.sequence.length===offAfter.emptyReads+offAfter.attachedReads&&offAfter.sequence.some(x=>x.phase==='empty'&&x.at<=attachAt)&&offAfter.sequence.some(x=>x.phase==='attached'&&x.at>=attachAt),JSON.stringify(offAfter));
+  console.log('MESSAGE-CONTENT-RECOVERY-01 offscreen before opening '+engine.name()+' '+JSON.stringify(offAfter));
   assert.equal(await lateNode.count(),1,'offscreen recovery cannot replace selected room');
   assert.equal(await p.locator('[data-live-message-id="'+offMsg+'"]').count(),0);
   await p.locator('.conversation .panel-head [data-go=contacts]').click();await p.locator('#contacts').getByText(offName,{exact:true}).click();
