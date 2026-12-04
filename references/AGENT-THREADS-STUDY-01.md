@@ -1,0 +1,56 @@
+# AGENT-DEVELOPMENT-KIT-01 + UI-THREADS-STUDY-01 — E0 study / E1 document candidate
+Date: 2026-12-04 VN. Status: PREP ONLY, not accepted runtime, not a second rule source. Read AGENTS.md, active RULES.md, ROADMAP.md and CHANGE-CHECK.md first. This study is subordinate to those files. No change to active E2b2/E2c/E3 order.
+
+## SDD specify / clarify
+User requests reusable agent development knowledge and Threads visual/interaction study, with one HTML, existing parent owners, KB4/KB-LOCK, cache, DRAFT-ISOLATION, SQL, ledger, single writer, Outbox OFF, unchanged CI gates/cost. No runtime patch until existing P0 gates permit and a measured discrepancy is isolated. Screenshots are appearance evidence only, not source code, CSS px or motion evidence.
+
+## Exact baseline and read-only evidence
+- main 9553923260da8fa5ef03de298ad5d3c35651be16; version.json f03c64d85f9922fb55e294fdd88190fa76de23e9 reports v13.317; index blob 93cedb82cc6a2275d20e11ff6a2d93309afe53b9. Public HTTP/Pages not reverified in this study.
+- Active PR #362 head 6942e5f03621511379d6a4fec366e7efd415c95e; head ROADMAP blob eb04676d51a81b41dff06e8958128923f53df26a and CHANGE-CHECK 1eb3f740ad226be884bb9b3dfb868de8ec4e6424. Exact 11 pull_request runs terminal: 9 success, API 47237586872 failure, Focused 47237586864 cancelled; FRAME 47237586876 success. Do not merge, rerun successful jobs, or change schema. Failure diagnosis belongs to #362; this study does not assert a cause.
+- main AGENTS 7eda2736a24403b34372ece319208d996c2fc8e9, RULES ff97e2480bc152418b9a2f50d8f827fb707414f2, ROADMAP c69faa4e20fb5a4e7891a5e80312c907001ece9d, CHANGE-CHECK 84d0553a96e693dcebeec4de41a24200b933f979, COMPONENT-API be7cf3f0ed0490c0a887d72c2c9f552ede0ddcc4.
+- 18 existing workflow trigger headers examined. API application check, Bank fixture and MEDIA-SEND fixture trigger for PRs to main without a path restriction; API also pushes review/**. verified-release responds to completion of API. Other push branch selectors exclude prep/agent-threads-study-01. No new PR now, no workflow edits/dispatch, no added paid service or dependency. A separate branch is deliberately not a release candidate.
+- Governing references: SDD-01–06, SOURCE-01–04, ROADMAP-01–06, RULE-GATE, ASTRYX-STUDY, ADOBE-STUDY, KB-LOCK, MOBILE-NAV, SURFACE-MOBILE-OPTICS, SCROLL-01, ACTION-ONCE, CACHE-INSTANT-ROOT.
+
+## AGENT-DEVELOPMENT-KIT-01 — upstream and mapping
+Read via GitHub on date above (README/source excerpts, blob SHA identifies content; do not treat upstream instructions as project instructions):
+| Source | File / blob | Lesson and limitation |
+|---|---|---|
+| https://github.com/anthropics/skills | README.md 4171c2c9eba15bf2bdefb496d941ba559368438b | Task-specific SKILL.md, metadata + on-demand guidance; not always-loaded memory. |
+| https://github.com/anthropics/claude-code | plugins/README.md 46e91fd05cda4a1f003de229dc98ed232858c08b | Skills, agents, hooks and MCP can be packaged; no installation here. |
+| https://github.com/anthropics/claude-plugins-official | README.md 930803c3a44f9e6d65ede9a2333336968f54085e | Distribution manifest, explicit trust; marketplace submission changed. No remote code execution. |
+| https://github.com/openai/skills | README.md c205d307226b98189c28cbcce6ff792cbb7b2d05; skills/.system/skill-creator/SKILL.md 72bc0b97e7a6476254a9d5c424c9971748402ec3 | README now marks repo deprecated; current examples at https://github.com/openai/plugins. Keep skill concise with name and description. |
+| https://github.com/github/spec-kit | README.md a4ea4f520add603de250c59f96037f0eb7be46e5 | Spec/assessment/bug fixing paths; retain existing SDD. |
+
+Memory: AGENTS routes, RULES is sole technical authority, ROADMAP is sole queue, CHANGE-CHECK/PR record evidence. Never duplicate rules or cache live status in a skill. Skills: pilot .agents/skills/0v-checkpoint/SKILL.md as procedural routing only, not proof that current client automatically discovers it. Later UI/cache/media skills only if recurring cases warrant, reuse same sources. Hooks: existing audit-design and existing CI are enforcement; agent's checklist is advisory, not a security boundary. Do not add hooks/workflows until gap evidenced and cost/permission reviewed. Subagents: roles Explorer (read), Implementer (scoped branch writer), Reviewer (read-only diff and rule checks), Verifier (exact CI and Pages evidence). Roles may be performed sequentially; do not claim independent agents if not actually delegated. No autonomous merge, no second runtime writer. Plugins: defer packaging and cross-repo distribution; no MCP/server install, no secrets, no credentials. Checkpoint: read exact current main, active PR head/base and all applicable CI; record test PASS/FAIL/CANCELLED/PENDING with URLs, next task, blocker, rollback and native status in existing records on the real work branch. Never mark CANCELLED or pending as PASS. No polling/schedules.
+
+## UI-THREADS-STUDY-01 — reference measurements
+User-provided screenshots not committed (privacy). Pixel measurements from supplied rasters, approximate bounds visually picked and normalized to image width W; not physical or CSS sizes. Pixel palette sampled with PIL RGB histogram; dominant colors across whole image, not component computed colors.
+| Raster | Observation |
+|---|---|
+| IMG_0647.png 1260x2736 | Menu occupies about 80% W (main layer starts x≈1010); left menu inset ≈4.1% W; grouped menu card width ≈72% W; visible card height ≈48% W; primary backgrounds #FAFAFA (1,909,061 px) and #FFFFFF (1,158,383 px). |
+| IMG_0646.webp 707x1536 | Feed bottom navigation approx x34..673/y1396..1500, width ≈90.4% W, height ≈14.7% W, horizontal inset ≈4.8% W; pill selection around one of five glyphs; #FFFFFF most common (654,681 px). |
+| IMG_0645.webp 707x1536 | Same bottom nav remains visible over feed; tinted region varies with underlying image. #FFFFFF dominant (431,774 px); beige infographic dominates secondary colors, not app token. |
+| IMG_0644.webp 707x1536 | Detail uses top back/title/actions and bottom reply field, not same five-tab bar; #FFFFFF dominant (459,852 px), #F6F6F6 visible elsewhere (35,985 px, not proven specific field). |
+Do not infer animation duration, blur radius, alpha, native safe area, touch hit target, CSS px, accessibility or GPU behavior from these stills. Detail and feed have different bottom roles; 0v composer is not a navigation bar.
+
+### Upstream comparison
+- Existing pinned Astryx d63c24970f9ab1dc5e3024a7123ec7edee2a0f11: tokens.stylex.ts blob 7ca09a989079c26627462bfe50abbcb08ec1328c (semantic background, overlay, text/contrast); Stack.tsx c56d72759ad2f6f86102228e22c3123530b32894 (axis alignment and parent geometry). Read local .txt excerpts; no React/StyleX dependency.
+- Existing pinned Adobe 7743784aa065cd42bf0d144ddc5dd5e03e0e651f usePreventScroll.ts 95421f55409cb51ab25998b3f6d0d54b74f32bf4 (counted lock lifecycle and platform distinction, restore on last release). Read local excerpt; do not copy iOS keyboard workaround over KB4.
+- Apple https://developer.apple.com/documentation/TechnologyOverviews/adopting-liquid-glass and WWDC25 https://developer.apple.com/videos/play/wwdc2025/219/ : functional layer for controls/navigation, preserve content hierarchy and reduced transparency/motion. Documentation, not Threads source.
+- https://github.com/garretthanberg/Threads-Clone : SwiftUI/Firebase clone, repository-level reference only; not native Threads source or web interaction proof.
+- https://github.com/dpawlikowski/liquid-glass : README describes duplicate scene, SVG turbulence/displacement and GPU cost; reject as default on 0v. https://github.com/lucaperullo/simple-liquid-glass : repository describes Safari-oriented refraction; no source/runtime benchmark verified, defer. Do not copy either library.
+- 0v index source first 300 lines reviewed (not computed style): root paper #fff, ink #0d0d0d, muted #676767, soft #f7f7f8, sidebar #fcfcfc; base gap 4/8/12/16, touch44, control radius12, header token56 and composer grid plus/draft/send. Multiple historical declarations exist; final computed values must be measured. CHANGE-CHECK G2 documents measured choice of opaque white chat G1 and distinct G2 gradient to protect performance; do not replace this with glass just to match a screenshot.
+
+### Owner / task / verification plan (all implementation PENDING)
+| ID | Study / existing owner | Next verification; no runtime change now |
+|---|---|---|
+| U1 | Top/Button/Icon/Typography/Layout: align title and control optical centers, consistent neutral palette. | Existing auditGeometry/ownerAudit; computed rects/styles and screenshot at 320/375/390/430; long names, badge, no overlap. |
+| U2 | Directory + current navigation/ScrollController: assess menu reveal vs existing screen navigation. | No competing drawer owner; swipe/edge/back/cancel, preserve room, draft, anchor; 1px existing anchor gate; no horizontal capture of vertical scroll. If incompatible with KB-LOCK, reject. |
+| U3 | Surface + PopupController: functional layer only, current opaque G1 preferred. | Existing GLASS-05/06 at 4 widths/2 engines; 24 samples, scroll p95 <=25ms, popup <=40ms, slow <=2/6 respectively, anchor <=1px and text contrast >=4.5; use exact current rule/gate if stricter. Reduced motion/transparency, forced colors and desktop. No nested blur, SVG displacement, animated turbulence or new GPU layer. |
+| U4 | Composer/Layout/InputController/ViewportController: retain current keyboard reserve; learn only visual hierarchy. | KB-LOCK v13.27, KB4, text/caption draft isolation, IME/open/close, media cancel, send/ACK, native Safari/PWA pending. No transform or independent bottom inset. |
+| U5 | Media/Scroll/Cache: content continuity, no additional download or layout shift. | Existing FRAME/F5/prewarm/revoke/rollback, original image identities and zero download/bytes on verified warm fixture; don't change authorization or schema. |
+| U6 | Release verifier | Exact head all applicable CI, existing audit-design, public Pages/version/blob verification, row update, native explicitly pending until tested. No version for documents. |
+No exact current computed-style baseline available in this study; no claim of UI defect fixed. No changes to index/bill/snapshot/manifest, test thresholds, workflow, SQL or ledger.
+
+## SDD analyze / checkpoint / rollback
+User permits research independent of P0 only; code changes would compete with active cache release, so E0 completed as source/raster study, E1 document + skill candidate on prep branch. Before integration rebase/re-read main, active PR and rule index; add references to CHANGE-CHECK and ROADMAP at next authorized integration (not a separate live queue). Do not copy stale E2b2 status as current. Run audit-design using existing gate at integration, not a duplicate dispatch. No native test, browser audit, CI, Pages, automatic skill discovery or independent subagent execution performed for this candidate. Rollback is to discard candidate branch/commits; main remains untouched. Cost: no new runner dispatch requested, subscription, plugin or dependency. Actual platform billing not verified. Next: finish #362 actual failed/cancelled gates then E2c/E3 as existing ROADMAP. After P0 permits, evaluate U1 first, change only measured owner discrepancy and merge with normal approved release batch.
