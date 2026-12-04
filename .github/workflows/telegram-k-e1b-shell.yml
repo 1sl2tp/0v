@@ -1,0 +1,213 @@
+name: Telegram K E1b isolated full shell
+on:
+  push:
+    branches: ['demo/telegram-k-adapter']
+    paths: ['.github/workflows/telegram-k-e1b-shell.yml']
+permissions:
+  contents: read
+concurrency:
+  group: telegram-k-e1b-shell
+  cancel-in-progress: false
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Acquire exact upstream and dependencies (no credentials)
+        run: |
+          set -eu
+          git submodule update --init upstream-chat-ui/telegram-web-k
+          cd upstream-chat-ui/telegram-web-k
+          test "$(git rev-parse HEAD)" = fde1555797589ced77f0ef29f01299f0449041b8
+          npm install --global pnpm@11.16.0
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium webkit
+      - name: Apply fixture-only transport and synthetic shell
+        working-directory: upstream-chat-ui/telegram-web-k
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def replace(file,a,b):
+              p=Path(file);s=p.read_text()
+              assert s.count(a)==1,(file,a,s.count(a))
+              p.write_text(s.replace(a,b))
+          base='src/'
+          p=Path(base+'lib/taphoaFixtureTransport.ts')
+          p.write_text("""// Disposable fixture build only; no live fallback.
+          let installed: any;
+          export const blocked: string[] = [];
+          export function installFixtureManagers(value: any) {
+            if(!value || installed) throw Error('fixture installation refused');
+            installed=value;
+          }
+          export function fixtureManagers(account=1): any {
+            if(account !== 1 || !installed) throw Error('fixture manager unavailable: '+account);
+            return installed;
+          }
+          """)
+          f=base+'lib/getProxiedManagers.ts'
+          replace(f,"import type createManagers", "import {fixtureManagers} from './taphoaFixtureTransport';\nimport type createManagers")
+          for a,b in [
+              ('export function createProxiedManagersForAccount(accountNumber: ActiveAccountNumber, isAlive?: () => boolean, refuseWhenGone?: boolean) {','return fixtureManagers(accountNumber) as BoundManagers;'),
+              ('export function getAccountManagers(accountNumber: ActiveAccountNumber) {','return fixtureManagers(accountNumber) as BoundManagers;'),
+              ('function getSessionManagers() {','return fixtureManagers(getCurrentAccount()) as BoundManagers;'),
+              ('export default function getProxiedManagers() {','return fixtureManagers(getCurrentAccount()) as TabManagers;')]:
+              replace(f,a,a+'\n  '+b)
+          # Last line of defense even if a new factory bypasses the wrappers.
+          a='        let promise = apiManagerProxy.invoke('
+          replace(f,a,"        throw Error('fixture: live manager transport disabled');\n"+a)
+          f=base+'lib/apiManagerProxy.ts'
+          replace(f,"import ServiceMessagePort,", "import {blocked} from './taphoaFixtureTransport';\nimport ServiceMessagePort,")
+          a="""    if(!import.meta.env.VITE_MTPROTO_SW) {
+                this.registerWorker();
+              }
+
+              this.registerServiceWorker();
+              this.registerCryptoWorker();"""
+          # use exact original indentation, no accidental replacement of another site
+          a="    if(!import.meta.env.VITE_MTPROTO_SW) {\n      this.registerWorker();\n    }\n\n    this.registerServiceWorker();\n    this.registerCryptoWorker();"
+          replace(f,a,"""    // Fixture build: no main/crypto/service worker transport.
+              (this as any).invoke = (type: string) => { blocked.push('invoke:'+type); return Promise.reject(Error('fixture: direct transport blocked '+type)); };
+              (this as any).invokeVoid = (type: string) => { blocked.push('void:'+type); };""")
+          f=base+'config/debug.ts'
+          replace(f,'export const IS_SANDBOX_PAGE = IS_POPUP_SANDBOX || IS_WIDGET_SANDBOX;', 'export const IS_SANDBOX_PAGE = true;')
+          f=base+'index.ts'
+          a='  if(import.meta.env.DEV && IS_POPUP_SANDBOX) {'
+          replace(f,a,"""  // Dedicated checkout: every route boots the synthetic shell, never auth.
+            if(true) {
+              const {startTaphoaShell} = await import('@components/popupSandbox/taphoaShell');
+              await startTaphoaShell();
+              return;
+            }
+          """+a)
+          f=base+'components/popupSandbox/environment.ts'
+          replace(f,'      appDownloadManager.construct(mockManagers.managers);','      // Full shell start() constructs the download manager once.')
+          f=base+'components/popupSandbox/fixtures.ts'
+          for a,b in {
+              "first_name: 'Alice'":"first_name: 'Cửa hàng'",
+              "last_name: 'Anderson'":"last_name: 'Hoa Mai (mẫu)'",
+              "first_name: 'Bob'":"first_name: 'Tạp hóa'",
+              "last_name: 'Premium'":"last_name: 'Bình Minh (mẫu)'",
+              "message: 'Hello from the popup sandbox 👋'":"message: 'Chào shop, cho mình báo giá 5 thùng sữa và 3 thùng dầu ăn.'",
+              "message: 'And one of my own messages'":"message: 'Mình nhận đơn mẫu rồi. Sẽ báo lại số lượng và thời gian giao.'",
+              "export const messages: Message.message[] = [textMessage, outgoingMessage, channelMessage];":"export const messages: Message.message[] = [textMessage, outgoingMessage, channelMessage, makeMessage({mid: 1003, peerId: PREMIUM_PEER_ID, message: 'Cho mình báo giá bánh kẹo tuần này.'})];"
+          }.items(): replace(f,a,b)
+          Path(base+'components/popupSandbox/taphoaShell.ts').write_text("""import {installFixtureManagers, blocked} from '@lib/taphoaFixtureTransport';
+          export async function startTaphoaShell() {
+            const diag: any = (window as any).taphoaShell = {stage:'bootstrap', blocked, error:null};
+            try {
+              const {mockManagers} = await import('./bootstrapState');
+              installFixtureManagers(mockManagers.managers);
+              const {dialogs, messages, CONTACT_PEER_ID, PREMIUM_PEER_ID} = await import('./fixtures');
+              const rows = dialogs.filter(d => [CONTACT_PEER_ID, PREMIUM_PEER_ID].includes(d.peerId));
+              for(const d of rows) {
+                const list=messages.filter(m=>m.peerId===d.peerId);
+                d.top_message=Math.max(...list.map(m=>m.mid));
+              }
+              const byPeer=(id: PeerId)=>rows.find(d=>d.peerId===id);
+              mockManagers.override({
+                filtersStorage:{getDialogFiltersToStart:()=>[],syncDialogFilters:()=>undefined},
+                dialogsStorage:{
+                  getDialogs:({filterId,query,offsetIndex}: any={})=>({dialogs:query||offsetIndex||filterId===1?[]:rows.slice(),count:filterId===1?0:rows.length,isEnd:true}),
+                  getCachedDialogs:()=>rows.slice(),getAnyDialog:byPeer
+                },
+                appMessagesManager:{
+                  getDialogOnly:byPeer,fillConversations:()=>undefined,
+                  getHistory:({peerId}: any)=>{const history=messages.filter(m=>m.peerId===peerId).map(m=>m.mid).sort((a,b)=>b-a);return {history,count:history.length,isEnd:{top:true,bottom:true,both:true},offsetIdOffset:0};},
+                  sendText:()=>{throw Error('fixture read-only phase');}
+                },
+                appDraftsManager:{getDraft:()=>undefined},
+                appProfileManager:{getPeerTypings:()=>[]}
+              });
+              diag.calls=()=>mockManagers.calls.map(c=>c.manager+'.'+c.method);
+              diag.unhandled=()=>mockManagers.unhandled.map(c=>c.manager+'.'+c.method);
+              diag.stage='environment';
+              const {installSandboxEnvironment}=await import('./environment');
+              await installSandboxEnvironment();
+              diag.stage='shell';
+              const {bootstrapIm}=await import('@/pages/bootstrapIm');
+              await bootstrapIm();
+              diag.stage='started';
+            } catch(e) {diag.error=String(e);throw e;}
+          }
+          """)
+          PY
+          git diff --check
+          git diff --name-only
+          test -z "$(git diff --name-only -- src/scss src/components/chat src/components/sidebarLeft src/components/sidebarRight)"
+          mkdir -p ../../telegram-k-e1b-evidence
+          git diff > ../../telegram-k-e1b-evidence/upstream.patch
+          cp src/lib/taphoaFixtureTransport.ts src/components/popupSandbox/taphoaShell.ts ../../telegram-k-e1b-evidence/
+      - name: Probe original full shell without external network
+        working-directory: upstream-chat-ui/telegram-web-k
+        run: |
+          set -eu
+          cat > .e1b-smoke.mjs <<'JS'
+          import {chromium,webkit} from '@playwright/test';
+          import fs from 'node:fs/promises';
+          const out='../../telegram-k-e1b-evidence',origin='http://127.0.0.1:4173',results=[];
+          for(const [name,engine] of Object.entries({chromium,webkit})){
+            const browser=await engine.launch();
+            try{
+              for(const width of [390,1280]){
+                const ctx=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+                const external=[],errors=[],consoleErrors=[];
+                await ctx.route('**/*',r=>{const u=new URL(r.request().url());if(u.origin===origin||['blob:','data:'].includes(u.protocol))return r.continue();external.push(u.origin);return r.abort();});
+                await ctx.routeWebSocket(/.*/,ws=>{const u=new URL(ws.url());if(u.hostname==='127.0.0.1'&&u.port==='4173')ws.connectToServer();else{external.push(u.origin);ws.close();}});
+                const page=await ctx.newPage();
+                page.on('pageerror',e=>errors.push(String(e)));
+                page.on('console',m=>{if(m.type()==='error')consoleErrors.push(m.text().slice(0,400));});
+                let directory=false,history=false,composer=false,failed=null;
+                try{
+                  await page.goto(origin+'/',{waitUntil:'domcontentloaded',timeout:120000});
+                  await page.waitForFunction(()=>window.taphoaShell?.stage==='started'||!!window.taphoaShell?.error,{timeout:30000});
+                  const row=page.locator('#page-chats [data-peer-id="777002"]').filter({visible:true}).first();
+                  await row.waitFor({state:'visible',timeout:15000});
+                  directory=true;
+                  await page.screenshot({path:out+'/'+name+'-'+width+'-directory.png'});
+                  await row.click();
+                  await page.getByText('Chào shop, cho mình báo giá 5 thùng sữa và 3 thùng dầu ăn.',{exact:true}).filter({visible:true}).last().waitFor({timeout:15000});
+                  history=true;
+                  composer=await page.locator('#page-chats .chat-input-wrapper [contenteditable="true"]').filter({visible:true}).count()>0;
+                }catch(e){failed=String(e).slice(0,1000);}
+                const diag=await page.evaluate(()=>{const d=window.taphoaShell;return d?{stage:d.stage,error:d.error,blocked:d.blocked,calls:d.calls?.(),unhandled:d.unhandled?.()}:null;}).catch(()=>null);
+                await page.screenshot({path:out+'/'+name+'-'+width+'-final.png'}).catch(()=>{});
+                results.push({name,width,directory,history,composer,failed,external,errors,consoleErrors,diag});
+                await fs.writeFile(out+'/summary.json',JSON.stringify(results,null,2));
+                console.log(JSON.stringify({name,width,directory,history,composer,failed,external,errors,diag:diag&&{stage:diag.stage,error:diag.error,blocked:diag.blocked,unhandled:[...new Set(diag.unhandled||[])]}}));
+                await ctx.close();
+              }
+            }finally{await browser.close();}
+          }
+          if(results.some(r=>!r.directory||!r.history||!r.composer||r.external.length||r.errors.length||r.diag?.error||r.diag?.blocked?.some(s=>s.startsWith('invoke:'))))process.exitCode=1;
+          JS
+          cat > .e1b-run.sh <<'SH'
+          #!/usr/bin/env bash
+          set -eu
+          export TWEB_PREVIEW=1 TWEB_E2E=1
+          pnpm exec vite --config vite.popups-e2e.config.ts --host 127.0.0.1 --port 4173 --strictPort > ../../telegram-k-e1b-evidence/vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:4173/__e2e/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/__e2e/ready >/dev/null
+          timeout 480 node .e1b-smoke.mjs
+          SH
+          sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -- env PATH="$2" HOME="$3" bash .e1b-run.sh' _ "$(id -un)" "$PATH" "$HOME"
+      - name: Upload shell evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-k-e1b-shell-evidence
+          path: telegram-k-e1b-evidence/
+          retention-days: 3
+          if-no-files-found: warn
