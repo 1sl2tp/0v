@@ -1006,3 +1006,6 @@ Popup action.singleFlight explicitly opts into lease keyed by dialog + action an
 
 ### CACHE-INSTANT-ROOT-01 E1
 Existing durableImageCache batch proof retains at most 4MiB exact encrypted records for single-use get; never bypass proofCurrent, record ID/revision/expiry, AES-GCM or fallback. P3 can reuse one same-snapshot proof in existing 3s window, no additional lane or authority. Expose counters under cachecheck only; E2/E3 pending. See RULES CACHE-INSTANT-ROOT-02 and CHANGE-CHECK.
+
+### CACHE-INSTANT-ROOT-01 E2b
+DurableImageCache owns scanMetadata/commitCacheRecord for expiry/LRU; optional existing compound metadata index, count-checked fallback. Versionless open is compatibility preparation, not public schema upgrade. Existing authorization/encryption and cap unchanged; rollback v13.317 cannot open schema2. See ROADMAP.
