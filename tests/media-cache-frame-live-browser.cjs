@@ -277,6 +277,27 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
    assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),roomAttempts);assert.equal(await p.evaluate(()=>window.fixtureSubscriptions()),0);
    console.log('CACHE-INSTANT-ROOT-01 E2c E2a live F5 '+engine.name()+' '+JSON.stringify({roomWrites:roomWrite.roomPackageWrites,roomBytes:roomWrite.roomPackageBytes,roomPuts:roomWrite.roomPackageRoomPuts,restored:f.roomPackageRestores,downloads:f.downloads,bytes:f.downloadBytes,durableHits:f.durableHits}));
   }finally{unblockRestore()}
+  // P0 production-shaped delayed attachment: no second message event on attach.
+  await p.waitForFunction(()=>window.fixtureSubscriptions()===1,{}, {timeout:15000});
+  const late='50000000-0000-4000-8000-000000000099',lateKey='fixture/late-order.png';
+  const lateNode=p.locator('[data-live-message-id="'+late+'"]');
+  msgs.push({id:late,conversation_id:room,sender_account_id:admin,body:'',created_at:new Date().toISOString()});
+  await p.evaluate(()=>window.fixtureWake());
+  await lateNode.getByText('Chưa nhận được nội dung đính kèm',{exact:true}).waitFor({timeout:15000});
+  assert.equal(await lateNode.count(),1);
+  assert.equal(await lateNode.locator('[data-live-media-key]').count(),0);
+  await p.waitForFunction(({admin,contact})=>{const v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+admin)||'null');return v?.screen==='chat'&&v.contact===contact},{admin,contact},{timeout:15000});
+  await p.reload();
+  await lateNode.getByText('Chưa nhận được nội dung đính kèm',{exact:true}).waitFor({timeout:15000});
+  await p.waitForFunction(()=>window.fixtureSubscriptions()===1,{}, {timeout:15000});
+  assert.equal(await lateNode.count(),1);
+  bytes.set(lateKey,bytes.get(assets[0].storage_key));
+  assets.push({id:'60000000-0000-4000-8000-000000000099',message_id:late,conversation_id:room,owner_account_id:admin,kind:'image',mime_type:'image/png',storage_key:lateKey,width_px:dims[0][0],height_px:dims[0][1],sort_index:0,deleted_at:null});
+  // Deliberately no fixtureWake: production publication excludes media assets.
+  await lateNode.locator('[data-image-state=ready] img').waitFor({state:'attached',timeout:45000});
+  assert.equal(await lateNode.count(),1);assert.equal(await lateNode.getByText('Chưa nhận được nội dung đính kèm',{exact:true}).count(),0);
+  assert.equal(state.attempts.get(lateKey),1);
+  console.log('MESSAGE-CONTENT-RECOVERY-01 '+engine.name()+' same ID, F5 pending, no second event, one download; fixture only');
   await indexedPressure(engine,browser);
   await indexedRooms(engine,browser);
  }finally{unblockRestore();await browser.close()}
