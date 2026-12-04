@@ -263,10 +263,15 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
   await p.waitForFunction(()=>window.crmCacheStats()?.roomPackageWrites>=1,{},{timeout:30000});
   const roomWrite=await p.evaluate(()=>window.crmCacheStats());assert(roomWrite.roomPackageBytes>0&&roomWrite.roomPackageRoomPuts>=1);
-  const roomEntered=new Promise(r=>state.restoreMediaEntered=r);state.restoreMediaGate=new Promise(r=>unblockRestore=r);
-  await p.reload();
+  // Cache transaction completion does not prove that the route owner has persisted chat.
+  // Observe the existing saveView output; never seed or override the saved route in this fixture.
+  const routeProof=()=>p.evaluate(({admin,contact})=>{let saved=null;try{saved=JSON.parse(sessionStorage.getItem('0v.view.v1:'+admin)||'null')}catch{}const app=document.querySelector('#app');return {screen:app?.dataset.screen,hidden:app?.hidden,storedScreen:saved?.screen??null,storedContactMatches:saved?.contact===contact,subscriptions:window.fixtureSubscriptions?.()??0,composerInert:app?.querySelector('form.composer')?.inert??null,roomWrites:window.crmCacheStats?.()?.roomPackageWrites??0,roomRestores:window.crmCacheStats?.()?.roomPackageRestores??0,packageErrors:window.crmCacheStats?.()?.packageErrors??0}}, {admin,contact});
+  try{await p.waitForFunction(({admin,contact})=>{let v;try{v=JSON.parse(sessionStorage.getItem('0v.view.v1:'+admin)||'null')}catch{return false}const a=document.querySelector('#app');return a&&!a.hidden&&a.dataset.screen==='chat'&&v?.screen==='chat'&&v.contact===contact&&window.fixtureSubscriptions?.()>0},{admin,contact},{timeout:15000})}catch(e){console.log('E2c before reload route proof '+engine.name()+' '+JSON.stringify(await routeProof()));throw e}
+  const beforeRoomReload=await routeProof();console.log('E2c saved route before reload '+engine.name()+' '+JSON.stringify(beforeRoomReload));
+  const traceStart=Date.now(),roomEntered=new Promise(r=>state.restoreMediaEntered=r);state.restoreMediaGate=new Promise(r=>unblockRestore=r);
   try{
-   await Promise.race([roomEntered,new Promise((_,reject)=>setTimeout(()=>reject(Error('E2c held media RPC not reached')),15000).unref())]);
+   await p.reload();
+   try{await Promise.race([roomEntered,new Promise((_,reject)=>setTimeout(()=>reject(Error('E2c held media RPC not reached')),15000).unref())])}catch(e){console.log('E2c reload diagnostic '+engine.name()+' '+JSON.stringify({before:beforeRoomReload,after:await routeProof(),rpc:rpcTrace.filter(x=>x.at>=traceStart).map(x=>({name:x.name,kind:x.kindArg})).slice(-24)}));throw e}
    await group.locator('[data-image-state=ready]').nth(3).waitFor({state:'attached'});
    const f=await p.evaluate(()=>window.crmCacheStats());assert(f.roomPackageRestores>=1&&f.packageRestores>=1&&f.downloads===0&&f.downloadBytes===0&&f.durableHits>=4,JSON.stringify(f));
    assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),roomAttempts);assert.equal(await p.evaluate(()=>window.fixtureSubscriptions()),0);
