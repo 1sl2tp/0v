@@ -18,6 +18,50 @@ const sdk='('+function(c){
  };
 }.toString()+')('+JSON.stringify({admin,room})+');';
 
+
+// E2b2: disposable same-origin browser context; run the exact existing owner, not a reimplementation.
+async function indexedPressure(engine,browser){
+ const ctx=await browser.newContext();const p=await ctx.newPage(),q=await ctx.newPage();
+ const begin=html.indexOf(" const durableImageCache=(()=>{"),end=html.indexOf(" const auditBlobCache=(()=>{",begin);
+ const tail="return {activate,purge,get,batch,roomBatch,diagnose,enqueuePackage,readPackage,prefetchPackageRecord}";
+ assert(begin>=0&&end>begin&&html.slice(begin,end).split(tail).length===2);
+ const owner=html.slice(begin,end).replace(tail,"return {activate,purge,transaction,write,read,writePackage,readPackage,stamp:()=>generation}");
+ const source="(()=>{const scope={accountId:'fixture-owner',approved:true},root={dataset:{}},cacheMetrics={},packageEnabled=true,packageReadyOwner=scope,rows=[],liveDirectoryRequest=1,liveCachePrefix='fixture-snapshot:';let payload='old';const captureCachePackage=()=>({schema:1,owner:scope.accountId,directory:[],snapshots:[payload]});"+owner+"window.__e2={scope,cacheMetrics,owner:durableImageCache,payload:v=>payload=v};})();";
+ new Function(source);
+ const fixture='https://cache-e2b2.invalid/';
+ try{
+  await ctx.route('**/*',r=>r.request().url()===fixture?r.fulfill({contentType:'text/html',body:'<!doctype html><title>isolated cache fixture</title>'}):r.abort());
+  await p.goto(fixture);await q.goto(fixture);
+  await p.addScriptTag({content:source});
+  const v1=await p.evaluate(async()=>{const {scope,owner}=window.__e2;await owner.write('old',scope,'r1',new Blob(['old'],{type:'image/png'}));return owner.transaction('readonly',(s,set)=>{const r=s.count();r.onsuccess=()=>set({version:s.transaction.db.version,count:r.result})})});
+  assert.deepEqual(v1,{version:1,count:1});
+  const rollbackV1=await q.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open('0v-image-cache-v1',1);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,t=db.transaction('images'),c=t.objectStore('images').count();t.oncomplete=()=>{db.close();resolve(c.result)}}}));
+  assert.equal(rollbackV1,1);
+  await q.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open('0v-image-cache-v1',2);r.onerror=()=>reject(r.error);r.onupgradeneeded=()=>r.transaction.objectStore('images').createIndex('cache-eviction-v2',['expires','at','size']);r.onsuccess=()=>{r.result.close();resolve()}}));
+  const compatible=await p.evaluate(async()=>{const {scope,owner}=window.__e2,b=await owner.read('old',scope,'r1');return {text:await b?.text(),version:await owner.transaction('readonly',(s,set)=>set(s.transaction.db.version))}});
+  assert.deepEqual(compatible,{text:'old',version:2});
+  // Actual encrypted writes, 4 x 8 MiB plus AEAD overhead exceed the same 32 MiB cap.
+  const byteCap=await p.evaluate(async()=>{const {scope,owner,cacheMetrics}=window.__e2;await owner.purge();const payload=new Blob([new Uint8Array(8*1024*1024)],{type:'image/png'});for(let i=0;i<4;i++)await owner.write('large-'+i,scope,'r1',payload);
+   return owner.transaction('readonly',(s,set)=>{const r=s.index('cache-eviction-v2').openKeyCursor();const a=[];r.onsuccess=()=>{const c=r.result;if(c){a.push({id:c.primaryKey,size:c.key[2]});c.continue()}else set({count:a.length,bytes:a.reduce((n,x)=>n+x.size,0),oldest:a.some(x=>x.id.includes('large-0')),writes:cacheMetrics.durableWrites,fullScans:cacheMetrics.evictionFullScans||0})}})});
+  assert.equal(byteCap.count,3);assert.equal(byteCap.bytes,3*(8*1024*1024+16));assert.equal(byteCap.oldest,false);assert.equal(byteCap.writes,5);
+  // Missing index key and expired record force conservative full scan; bound count independently.
+  const entries=await p.evaluate(async()=>{const {scope,owner,cacheMetrics}=window.__e2;await owner.purge();const now=Date.now(),base=cacheMetrics.evictionFullScans||0;await owner.transaction('readwrite',s=>{for(let i=0;i<256;i++)s.put({id:'fixture-'+String(i).padStart(3,'0'),at:now-1000+i,expires:now+60000,size:16,data:new ArrayBuffer(16)});s.put({id:'expired',at:now-2000,expires:now-1,size:16,data:new ArrayBuffer(16)});s.put({id:'missing-index',at:now-2000,expires:now+60000,data:new ArrayBuffer(16)})});await owner.write('count-new',scope,'r1',new Blob(['new'],{type:'image/png'}));
+   return owner.transaction('readonly',(s,set)=>{const r=s.getAllKeys();r.onsuccess=()=>set({count:r.result.length,oldest:r.result.includes('fixture-000'),expired:r.result.includes('expired'),malformed:r.result.includes('missing-index'),fallback:(cacheMetrics.evictionFullScans||0)-base})})});
+  assert.deepEqual(entries,{count:256,oldest:false,expired:false,malformed:false,fallback:1});
+  // Actual package owner + injected transaction abort after the put succeeds (not an OS quota benchmark).
+  const aborted=await p.evaluate(async()=>{const {scope,owner,cacheMetrics,payload}=window.__e2;await owner.purge();await owner.writePackage(scope,owner.stamp());const before=await owner.readPackage(scope);payload('new');const orig=IDBObjectStore.prototype.put;let injected=0;IDBObjectStore.prototype.put=function(...a){const req=orig.apply(this,a);if(a[0]?.mime==='application/x-0v-cache-package')req.addEventListener('success',()=>{injected++;this.transaction.abort()},{once:true});return req};try{await owner.writePackage(scope,owner.stamp())}finally{IDBObjectStore.prototype.put=orig}const after=await owner.readPackage(scope);return {before:before?.snapshots[0],after:after?.snapshots[0],injected,writes:cacheMetrics.packageWrites,errors:cacheMetrics.packageErrors}});
+  assert.deepEqual(aborted,{before:'old',after:'old',injected:1,writes:1,errors:1});
+  // Two actual connections serialize readwrite transactions; second page uses same owner but separate session.
+  await q.addScriptTag({content:source});
+  const concurrent=await Promise.all([p.evaluate(async()=>{const {scope,owner}=window.__e2;await owner.write('tab-a',scope,'r1',new Blob(['a'],{type:'image/png'}))}),q.evaluate(async()=>{const {scope,owner}=window.__e2;await owner.write('tab-b',scope,'r1',new Blob(['b'],{type:'image/png'}))})]);
+  const both=await p.evaluate(()=>window.__e2.owner.transaction('readonly',(s,set)=>{const r=s.getAllKeys();r.onsuccess=()=>set(r.result.filter(x=>x.includes('tab-a')||x.includes('tab-b')).length)}));assert.equal(both,2);
+  // Revoke during a key-cursor scan before the write callback; same-tab generation must fence it.
+  const revoke=await p.evaluate(async()=>{const {scope,owner,cacheMetrics}=window.__e2;const base=cacheMetrics.durableWrites,orig=IDBIndex.prototype.openKeyCursor;let purgeFlight=null;IDBIndex.prototype.openKeyCursor=function(...a){const r=orig.apply(this,a);r.addEventListener('success',()=>{if(!purgeFlight)purgeFlight=owner.purge()},{once:true});return r};try{await owner.write('revoked-write',scope,'r1',new Blob(['x'],{type:'image/png'}));await purgeFlight}finally{IDBIndex.prototype.openKeyCursor=orig}const count=await owner.transaction('readonly',(s,set)=>{const r=s.count();r.onsuccess=()=>set(r.result)});return {triggered:!!purgeFlight,count,writes:cacheMetrics.durableWrites-base,key:sessionStorage.getItem('0v.image.session.v1')!==null}});
+  assert.deepEqual(revoke,{triggered:true,count:0,writes:0,key:false});
+  console.log('CACHE-INSTANT-ROOT-01 E2b2 '+engine.name()+' '+JSON.stringify({v1,rollbackV1,compatible,byteCap,entries,aborted,both,revoke,limits:'injected abort, not actual OS quota; separate session keys; no cross-tab revoke claim'}));
+ }finally{await ctx.close()}
+}
+
 const id=i=>'60000000-0000-4000-8000-'+String(i).padStart(12,'0');
 const dims=[[80,160],[180,90],[100,100],[90,160]];
 (async()=>{for(const engine of [chromium,webkit]){
@@ -140,5 +184,6 @@ const dims=[[80,160],[180,90],[100,100],[90,160]];
   assert(indexed.evictionKeyScans>=2&&!(indexed.evictionFullScans>0),JSON.stringify(indexed));assert.equal(indexed.downloads,0);assert.equal(indexed.downloadBytes,0);assert.equal(Array.from(state.attempts.values()).reduce((a,b)=>a+b,0),attemptsBeforeUpgrade);
   console.log('CACHE-INSTANT-ROOT-01 E2b indexed compatibility '+engine.name()+' '+JSON.stringify({migration,keyScans:indexed.evictionKeyScans,fullScans:indexed.evictionFullScans||0,downloads:indexed.downloads,bytes:indexed.downloadBytes}));
   console.log('MEDIA-CACHE-FRAME live '+engine.name()+' '+JSON.stringify({f5Downloads:f5.downloads,f5Bytes:f5.downloadBytes,durableHits:f5.durableHits,batch:state.batch-warm.batch,metadataGeometryStable:true,controlledColdPending:pending,failed,recoveredPixels:pixels,attempts:assets.map(a=>state.attempts.get(a.storage_key)),foreground:{sameTiles:foregroundAfter.sameTiles,sameImgs:foregroundAfter.sameImgs,pixels:foregroundAfter.pixels,extraAttempts:0},layoutProof}));
+  await indexedPressure(engine,browser);
  }finally{unblockRestore();await browser.close()}
 }})().catch(e=>{console.error(e);process.exitCode=1});
