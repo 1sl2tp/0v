@@ -1,0 +1,128 @@
+name: Telegram K E1 isolated upstream sandbox
+on:
+  push:
+    branches: ['demo/telegram-k-adapter']
+    paths: ['.github/workflows/telegram-k-e1-sandbox.yml']
+permissions:
+  contents: read
+concurrency:
+  group: telegram-k-e1-sandbox
+  cancel-in-progress: false
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Acquire exact upstream and dependencies (no credentials)
+        run: |
+          set -eu
+          git submodule update --init upstream-chat-ui/telegram-web-k
+          cd upstream-chat-ui/telegram-web-k
+          test "$(git rev-parse HEAD)" = fde1555797589ced77f0ef29f01299f0449041b8
+          npm install --global pnpm@11.16.0
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium webkit
+      - name: Apply synthetic content only; assert no UI changes
+        working-directory: upstream-chat-ui/telegram-web-k
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src/components/popupSandbox/fixtures.ts')
+          s=p.read_text()
+          replacements={
+            "first_name: 'Alice'":"first_name: 'Cửa hàng'",
+            "last_name: 'Anderson'":"last_name: 'Hoa Mai (mẫu)'",
+            "first_name: 'Bob'":"first_name: 'Tạp hóa'",
+            "last_name: 'Premium'":"last_name: 'Bình Minh (mẫu)'",
+            "title: 'Sandbox Group'":"title: 'Báo giá TAPHOA (mẫu)'",
+            "message: 'Hello from the popup sandbox 👋'":"message: 'Chào shop, cho mình báo giá 5 thùng sữa và 3 thùng dầu ăn. Giao cùng chuyến ngày mai nhé.'",
+            "message: 'And one of my own messages'":"message: 'Mình nhận đơn mẫu rồi. Sẽ báo lại số lượng và thời gian giao.'"
+          }
+          for a,b in replacements.items():
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PY
+          test "$(git diff --name-only)" = src/components/popupSandbox/fixtures.ts
+          git diff --check
+          git diff > ../../telegram-k-fixture.patch
+      - name: Run original bundled dev sandbox with OS-level network isolation
+        working-directory: upstream-chat-ui/telegram-web-k
+        run: |
+          set -eu
+          mkdir -p ../../telegram-k-evidence
+          cat > .e1-smoke.mjs <<'JS'
+          import {chromium, webkit} from '@playwright/test';
+          import fs from 'node:fs/promises';
+          const out='../../telegram-k-evidence';
+          const origin='http://127.0.0.1:4173';
+          const summary=[];
+          for(const [name,engine] of Object.entries({chromium,webkit})){
+            const browser=await engine.launch();
+            try {
+              for(const width of [390,1280]){
+                const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+                const external=[],errors=[];
+                await context.route('**/*',route=>{
+                  const url=new URL(route.request().url());
+                  if(url.origin===origin || ['data:','blob:'].includes(url.protocol))return route.continue();
+                  external.push(url.origin);return route.abort();
+                });
+                await context.routeWebSocket(/.*/,ws=>{
+                  const u=new URL(ws.url());
+                  if(u.hostname==='127.0.0.1' && u.port==='4173')ws.connectToServer();
+                  else {external.push(u.origin);ws.close();}
+                });
+                const page=await context.newPage();
+                page.on('pageerror',e=>errors.push(String(e)));
+                await page.goto(origin+'/?popups=1',{waitUntil:'domcontentloaded',timeout:120000});
+                await page.waitForFunction(()=>!!window.popupSandbox,{timeout:120000});
+                await page.evaluate(()=>window.popupSandbox.ready());
+                const ids=await page.evaluate(()=>window.popupSandbox.list().map(s=>s.id));
+                if(!ids.includes('reactedList/read'))throw Error('missing upstream story');
+                await page.screenshot({path:out+'/'+name+'-'+width+'-panel.png'});
+                await page.evaluate(()=>window.popupSandbox.open('reactedList/read'));
+                await page.locator('.popup.active').last().waitFor({state:'visible',timeout:20000});
+                await page.screenshot({path:out+'/'+name+'-'+width+'-readers.png'});
+                summary.push({name,width,stories:ids.length,external,errors});
+                await fs.writeFile(out+'/summary.json',JSON.stringify(summary,null,2));
+                if(external.length||errors.length)throw Error(JSON.stringify({external,errors}));
+                await context.close();
+              }
+            }finally{await browser.close();}
+          }
+          JS
+          cat > .e1-run.sh <<'SH'
+          #!/usr/bin/env bash
+          set -eu
+          # This is the upstream popup test server, not the authorized session preview.
+          export TWEB_PREVIEW=1 TWEB_E2E=1
+          pnpm exec vite --config vite.popups-e2e.config.ts --host 127.0.0.1 --port 4173 --strictPort > ../../telegram-k-evidence/vite.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:4173/__e2e/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/__e2e/ready >/dev/null
+          timeout 240 node .e1-smoke.mjs
+          SH
+          # Fail closed: no fallback outside isolated namespace.
+          sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -- env PATH="$2" HOME="$3" bash .e1-run.sh' _ "$(id -un)" "$PATH" "$HOME"
+      - name: Upload evidence only (not a deployable production bundle)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-k-e1-evidence
+          path: |
+            telegram-k-evidence/
+            telegram-k-fixture.patch
+          retention-days: 3
+          if-no-files-found: warn
