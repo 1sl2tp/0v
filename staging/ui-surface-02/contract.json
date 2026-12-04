@@ -1,0 +1,305 @@
+{
+  "id": "UI-SURFACE-02",
+  "status": "research-only",
+  "base": {
+    "version": "v13.318",
+    "commit": "f026bf3c24e0cb5e81704d72bd9d8e20299bcb63",
+    "blob": "c5cf4c2211d44ad463cdbaf1a99ea7d5bc17c173"
+  },
+  "activation": "After verified public v13.319 and fresh exact-head baseline; no production or PR363 change",
+  "images": [
+    {
+      "file": "IMG_0656.jpeg",
+      "subject": "Fathom",
+      "size": [
+        2048,
+        1889
+      ],
+      "sha256": "a0236c14fcdcccb2d1ea1abf03a120e2683e4628e15a473af06f7d8360cbc75e",
+      "sampling": "median RGB of 7x7 interior patches, except blue 5x5",
+      "colors": [
+        [
+          "canvas",
+          1071,
+          737,
+          "#F4F4F4"
+        ],
+        [
+          "card",
+          1390,
+          799,
+          "#FFFFFF"
+        ],
+        [
+          "search",
+          1387,
+          448,
+          "#FFFFFF"
+        ],
+        [
+          "accent",
+          1407,
+          1627,
+          "#36AAFF"
+        ],
+        [
+          "status",
+          1159,
+          688,
+          "#09D448"
+        ]
+      ],
+      "normalizedGeometry": {
+        "method": "700px thumbnail, approximate inner width 250px scaled to 390; visual bounding boxes, not native points",
+        "searchHeight": [
+          54,
+          58
+        ],
+        "rowHeight": [
+          71,
+          75
+        ],
+        "rowGap": [
+          8,
+          12
+        ],
+        "rowRadius": [
+          34,
+          38
+        ],
+        "avatar": [
+          46,
+          50
+        ],
+        "sideInset": [
+          12,
+          16
+        ]
+      }
+    },
+    {
+      "file": "IMG_0655.jpeg",
+      "subject": "Invoz",
+      "size": [
+        2048,
+        1522
+      ],
+      "sha256": "ed773d88e67fb5e1b94cb7f2b164285bd6b55d6b433aad71b74f5384806f18fe",
+      "sampling": "median RGB of 7x7 interior patches",
+      "colors": [
+        [
+          "canvas",
+          1039,
+          348,
+          "#F3F5F4"
+        ],
+        [
+          "card",
+          1097,
+          936,
+          "#FFFFFF"
+        ],
+        [
+          "balance",
+          301,
+          477,
+          "#020202"
+        ],
+        [
+          "innerDark",
+          407,
+          603,
+          "#161616"
+        ],
+        [
+          "field",
+          1595,
+          1018,
+          "#F3F5F4"
+        ],
+        [
+          "popup",
+          1638,
+          799,
+          "#FFFFFF"
+        ],
+        [
+          "primary",
+          1556,
+          1243,
+          "#101211"
+        ],
+        [
+          "dimmedCanvas",
+          1592,
+          345,
+          "#7A7C7B"
+        ]
+      ],
+      "normalizedGeometry": {
+        "method": "700px thumbnail, approximate inner width 182px scaled to 390; visual bounding boxes",
+        "summaryRadius": [
+          12,
+          17
+        ],
+        "popupRadius": [
+          23,
+          29
+        ],
+        "popupWidth": [
+          365,
+          375
+        ],
+        "popupInset": [
+          15,
+          19
+        ],
+        "fieldHeight": [
+          47,
+          52
+        ],
+        "primaryHeight": [
+          49,
+          54
+        ],
+        "cardRadius": [
+          12,
+          16
+        ]
+      }
+    }
+  ],
+  "profiles": {
+    "A": "accepted v13.319 after release, no change",
+    "B": "paint-only opaque directory/CRM background, white surfaces, solid black active control, reduce gradient/shadow; geometry locked",
+    "C": "B plus directory density and CRM radius proposal, only if B passes"
+  },
+  "proposed": {
+    "canvas": "#F4F4F4",
+    "card": "#FFFFFF",
+    "ink": "#0D0D0D",
+    "muted": "#676767",
+    "action": "#171717",
+    "accentAccessible": "#0069B3",
+    "gapScale": [
+      4,
+      8,
+      12,
+      16
+    ],
+    "touchMin": 44,
+    "directory": {
+      "rowHeight": [
+        60,
+        64
+      ],
+      "rowGap": [
+        4,
+        6
+      ],
+      "radius": [
+        20,
+        24
+      ],
+      "avatar": 40,
+      "sideInset": 12
+    },
+    "crm": {
+      "radius": [
+        12,
+        16
+      ],
+      "gap": [
+        8,
+        12
+      ],
+      "padding": [
+        12,
+        16
+      ]
+    },
+    "popup": {
+      "radius": [
+        18,
+        22
+      ],
+      "padding": [
+        12,
+        16
+      ]
+    },
+    "locked": {
+      "composerWidthPercent": 82,
+      "composerMinHeight": 48,
+      "threadComposerGap": 16,
+      "inputFontFloor": 16,
+      "bubbleRadius": 22,
+      "mediaRadius": 8
+    }
+  },
+  "widths": [
+    320,
+    375,
+    390,
+    430,
+    768,
+    1280
+  ],
+  "engines": [
+    "chromium",
+    "webkit"
+  ],
+  "states": [
+    "directory",
+    "search",
+    "chat",
+    "composer",
+    "popup",
+    "crm",
+    "bill"
+  ],
+  "checks": {
+    "geometry": "existing Geometry and parent API checks; <=1px anchor/overlap tolerance unchanged",
+    "paint": "computed background, image, edge, radius, shadow, backdrop/filter, typography, visible hit area; unresolved alpha/gradient contrast explicitly unknown",
+    "webkit": {
+      "samples": 24,
+      "scrollP95MaxMs": 25,
+      "scrollSlowMax": 2,
+      "popupP95MaxMs": 40,
+      "popupSlowMax": 6,
+      "slowFrameMs": 25
+    },
+    "contrast": {
+      "normalText": 4.5,
+      "largeText": 3,
+      "nonText": 3
+    },
+    "cache": {
+      "warmF5Downloads": 0,
+      "warmF5Bytes": 0
+    },
+    "accessibility": [
+      "focus-visible",
+      "forced-colors",
+      "prefers-reduced-motion",
+      "prefers-reduced-transparency",
+      "prefers-contrast:more"
+    ],
+    "protected": [
+      "KB4",
+      "DRAFT-ISOLATION",
+      "media geometry/order",
+      "cache and auth",
+      "SQL",
+      "cron34",
+      "ledger",
+      "Outbox OFF"
+    ]
+  },
+  "limitations": [
+    "No chat thread/composer shown in references; no inferred reference measurements there.",
+    "Reference JPEG mockups not original design files; approximate normalized geometry is not CSS pixels.",
+    "Collector captures visible computed styles only; no native paint/performance claims, contrast over gradients/alpha needs separate audit.",
+    "No browser test run or new acceptance claimed. Native Safari/PWA pending."
+  ]
+}
