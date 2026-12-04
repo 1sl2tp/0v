@@ -20,7 +20,7 @@ jobs:
       - run: node audit-design.cjs
       - name: Verify snapshot and version
         run: |
-          node -e "const fs=require('fs'),v=require('./version.json');if(!fs.readFileSync(v.entry).equals(fs.readFileSync(v.snapshot)))process.exit(1)"
+          node -e "const fs=require('fs'),crypto=require('crypto'),v=require('./version.json'),b=fs.readFileSync(v.entry),sha=crypto.createHash('sha1').update('blob '+b.length+String.fromCharCode(0)).update(b).digest('hex');if(!b.equals(fs.readFileSync(v.snapshot))||!b.equals(fs.readFileSync(v.billEntry))||sha!==v.gitBlobSha){console.error('Release identity mismatch',sha,v.gitBlobSha);process.exit(1)}"
       - name: Install browser test tools
         run: |
           npm install --no-save --no-package-lock playwright

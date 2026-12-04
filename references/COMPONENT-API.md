@@ -1009,3 +1009,10 @@ Existing durableImageCache batch proof retains at most 4MiB exact encrypted reco
 
 ### CACHE-INSTANT-ROOT-01 E2b
 DurableImageCache owns scanMetadata/commitCacheRecord for expiry/LRU; optional existing compound metadata index, count-checked fallback. Versionless open is compatibility preparation, not public schema upgrade. Existing authorization/encryption and cap unchanged; rollback v13.317 cannot open schema2. See ROADMAP.
+
+### CACHE-INSTANT-ROOT-01 E2c E2a
+Existing durableImageCache owns roomPackage opt-in through writePackage and readRoomPackage, group-aware commitCacheRecord/activate and existing P4. Hydrate after current directory. See RULES CACHE-INSTANT-ROOT-04 and E2c plan. No default activation yet.
+
+
+### MESSAGE-CONTENT-RECOVERY-01 (candidate v13.319)
+LiveChatSnapshotPolicy.needsMediaRecovery(snapshot, now) → boolean for recent canonical bodyless messages missing an attached asset. No terminal deletion claim from an empty media list; renderer uses neutral local placeholder (not stored message body). Existing foreground refresh and directory prewarm consume same snapshot; existing per-room backoff retained while unresolved, same ID replaces projection when authoritative asset arrives. 5-minute bound only for background prewarm, not foreground/open. No new timer/store/RPC/SQL/writer. See CHANGE-CHECK; exact CI/native pending.

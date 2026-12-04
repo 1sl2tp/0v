@@ -1,7 +1,7 @@
 # RULE — CHAT CRM 0v
 Nguồn chuẩn cho mọi quy tắc mới của CHAT CRM. **Mốc bàn phím đang được bảo vệ: v13.27 (2026-11-24), người dùng xác nhận “ngon rồi” sau khi thử sửa lỗi giật/rơi lúc thoát bàn phím.** Snapshot: [release-v13.27.html](release-v13.27.html); commit triển khai 220eeedc3fd2e51fc7ac3a519ec2a582e33d8e91; blob 2b350f1522a6f11f955948d969fa0d5f11a3de1d. Mốc v11.1 chỉ là lịch sử. Xác nhận người dùng không đồng nghĩa đã chạy đầy đủ ma trận thiết bị.
 
-## 00. Chỉ mục rule đang có hiệu lực (v13.318)
+## 00. Chỉ mục rule đang có hiệu lực (v13.319)
 Đọc theo owner và phạm vi, không theo thứ tự xuất hiện của CSS hoặc số version. Bảng dưới là nguồn lựa chọn rule hiện hành; các mục cũ có số liệu khác chỉ lưu lịch sử, không dùng để tạo CSS mới. Không áp dụng đồng thời hai rule thay thế nhau.
 
 | Owner | Quy tắc hiện hành | Quy tắc lịch sử bị thay thế trong phạm vi tương ứng |
@@ -2465,3 +2465,10 @@ A visible foreground/pageshow/online event during authorized chat restore before
 - CACHE-INSTANT-ROOT-02: E1 reuses bounded one-shot encrypted records only from the existing unexpired exact scoped batch proof and exact record identity/revision/expiry; fallback normal reads, no new authority or TTL. Existing single P3 prewarm lane may reuse same snapshot proof within original 3s and quiet scope, invalidates on wake/open/stop/visibility. No change to key, eviction, keyboard, writer or delta opt-in. E1 metrics and negative gates in CHANGE-CHECK; E2/E3 pending.
 
 - CACHE-INSTANT-ROOT-03: E2b compatible open uses current DB version; existing index key cursor may plan eviction only with complete count, otherwise full-scan fallback. Atomic existing store transaction, same limits and authority. No public schema upgrade until compatible rollback and migration/pressure/revoke gates; E2c/E3 pending.
+- CACHE-INSTANT-ROOT-04: E2c E2a candidate uses existing durableImageCache/P4 and opt-in cachepackage=rooms only; authenticated per-room records and manifest CAS in one existing IDB store transaction, fresh approved directory before hydrate, grouped ordinary image eviction/expiry, bounded 12 rooms/2MiB including retained legacy, 32MiB/256/12h unchanged. Corrupt/missing group after migration is a cache miss, not authority; rebuild only from canonical current snapshots. No schema upgrade, default activation or release until live F5, group pressure/revoke/rollback and exact CI evidence. E3 stays opt-in; KB4/SQL/ledger/Outbox unchanged.
+
+
+### MESSAGE-CONTENT-RECOVERY-01 — P0 late attachment (04/12 VN)
+- MESSAGE-CONTENT-RECOVERY-01: LiveChatSnapshotPolicy owns provisional absence: bodyless canonical message with zero matching assets is unresolved, not proof of deletion. Render a neutral local placeholder, never send/copy it as message content. Keep the ID and replace projection on authorized media attach. Successful media RPC is point-in-time evidence only.
+- MESSAGE-CONTENT-RECOVERY-02: Reuse existing foreground 30s sync, resume and directory prewarm; for a recent unresolved message (bounded 5 minutes from server creation), prewarm may recheck within existing top-12, scope, visibility and per-room 30s throttle. Keep attempt while unresolved; stop when attached or outside window. No new timer/channel, writer, RPC, production publication, schema, storage mutation or send. Older unresolved content remains neutral and is read on open/foreground; do not claim lost or recovered without proof. Positive cached assets retain existing cache-first/F5 path.
+- MESSAGE-CONTENT-RECOVERY-03: Verify same message ID before/after delayed attach with no second Realtime message event, F5 while unresolved, one image/no duplicate/write, old/other-room and expired bounds, existing CI and native pending. Keep KB4, DRAFT-ISOLATION, SQL/ledger, Outbox OFF. No merge until applicable exact-head gates and E2c release proof.
